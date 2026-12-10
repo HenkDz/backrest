@@ -32,11 +32,16 @@ export type Summary = {
 };
 export type Snapshot = { id: string; time: string; tenantEligible?: boolean };
 export type Capabilities = {
+  version: 1 | 2;
   previewEnabled: boolean;
   applyEnabled: boolean;
   reverseEnabled: boolean;
   families: Family[];
+  originalEnabled?: boolean;
+  recreateFamilies?: Family[];
 };
+export type RecoveryEffect =
+  "recover" | "compensate" | "supersede" | "preserve" | "recreate" | null;
 export type Preview = {
   id: string;
   mode: Mode;
@@ -46,8 +51,10 @@ export type Preview = {
   ready: boolean;
   blockers: string[];
   changes: (Selection & {
-    effect: "recover" | "compensate" | "supersede" | "preserve";
+    effect: RecoveryEffect;
+    refusalCodes?: string[];
   })[];
+  planDigest?: string | null;
 };
 export type Operation = {
   id: string;
@@ -57,6 +64,10 @@ export type Operation = {
   snapshotId: string;
   state: "running" | "applied" | "reversed" | "failed" | "held";
   code?: string;
+  replacements?: (Selection & {
+    replacementId: string;
+    replacementNumber: string | null;
+  })[];
 };
 export type Rehearsal = {
   snapshotId: string;
@@ -112,6 +123,9 @@ const errors: Record<string, string> = {
   rehearsal_busy: "The separate recovery host is already running a rehearsal.",
   rehearsal_failed:
     "The separate host could not complete the PostgreSQL rehearsal.",
+  cursor_invalid:
+    "The recovery pages could not be continued. Start the read again.",
+  cursor_expired: "The recovery pages expired. Start the read again.",
 };
 
 export function refusal(code: string) {
@@ -137,6 +151,14 @@ export async function request<T>(
   );
   const result = await response.json();
   if (!response.ok) {
+    if (
+      data?.action === "read-original" &&
+      result.code === "schema_incompatible"
+    ) {
+      throw new Error(
+        "The worker could not prove ownership of this record in the snapshot schema.",
+      );
+    }
     throw new Error(
       result.code ? refusal(result.code) : (result.error ?? "Request failed."),
     );

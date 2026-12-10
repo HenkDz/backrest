@@ -34,13 +34,25 @@ func (target dzdistroTarget) valid() bool {
 	return filepath.IsAbs(target.SSHConfig) && recoveryAlias.MatchString(target.SSHAlias)
 }
 
+type dzdistroTenantTarget struct {
+	dzdistroTarget
+	BridgeVersion int `json:"bridgeVersion,omitempty"`
+}
+
+func (target dzdistroTenantTarget) version() int {
+	if target.BridgeVersion == 0 {
+		return 1
+	}
+	return target.BridgeVersion
+}
+
 type dzdistroBackupsConfig struct {
-	Version     int                       `json:"version"`
-	Operators   []string                  `json:"operators"`
-	Status      *dzdistroTarget           `json:"status"`
-	Recovery    *dzdistroTarget           `json:"recovery"`
-	Tenant      map[string]dzdistroTarget `json:"tenant"`
-	TenantSince map[string]string         `json:"tenantRecoverySince"`
+	Version     int                             `json:"version"`
+	Operators   []string                        `json:"operators"`
+	Status      *dzdistroTarget                 `json:"status"`
+	Recovery    *dzdistroTarget                 `json:"recovery"`
+	Tenant      map[string]dzdistroTenantTarget `json:"tenant"`
+	TenantSince map[string]string               `json:"tenantRecoverySince"`
 }
 
 type dzdistroBackupsHandler struct {
@@ -82,7 +94,8 @@ func readDZDistroBackupsConfig(path string) (dzdistroBackupsConfig, error) {
 		}
 	}
 	for environment, target := range cfg.Tenant {
-		if !slices.Contains(dzdistroEnvironments, environment) || !target.valid() {
+		if !slices.Contains(dzdistroEnvironments, environment) || !target.valid() ||
+			(target.version() != 1 && target.version() != 2) {
 			return cfg, errors.New("Invalid tenant recovery target.")
 		}
 	}
@@ -109,6 +122,8 @@ type dzdistroAction struct {
 	PreviewID    string              `json:"previewId,omitempty"`
 	OperationID  string              `json:"operationId,omitempty"`
 	Confirmation string              `json:"confirmation,omitempty"`
+	Record       *dzdistroSelection  `json:"record,omitempty"`
+	Cursor       *string             `json:"cursor,omitempty"`
 }
 
 type dzdistroWorkerAction struct {
@@ -116,6 +131,7 @@ type dzdistroWorkerAction struct {
 	Version   int                  `json:"version"`
 	Actor     string               `json:"actor"`
 	Selection *[]dzdistroSelection `json:"selection,omitempty"`
+	Cursor    json.RawMessage      `json:"cursor,omitempty"`
 }
 
 func dzdistroNumericID(id string) bool {
@@ -123,8 +139,14 @@ func dzdistroNumericID(id string) bool {
 	return err == nil && value > 0 && strconv.FormatInt(value, 10) == id
 }
 
-func (action dzdistroAction) valid() bool {
+func (action dzdistroAction) valid(version int) bool {
 	if !slices.Contains(dzdistroEnvironments, action.Environment) {
+		return false
+	}
+	if action.Action == "read-original" || action.Action == "read-plan" {
+		return version == 2 && action.validPageRequest()
+	}
+	if action.Record != nil || action.Cursor != nil {
 		return false
 	}
 	switch action.Action {
@@ -161,7 +183,7 @@ func (action dzdistroAction) valid() bool {
 		switch action.Action {
 		case "apply", "reverse":
 			return recoveryID.MatchString(action.PreviewID) && action.OperationID == "" &&
-				action.Confirmation != "" && len(action.Confirmation) <= 160
+				action.validConfirmation(version)
 		case "status":
 			return recoveryID.MatchString(action.PreviewID) && action.OperationID == "" && action.Confirmation == ""
 		case "preview-reverse":
@@ -250,7 +272,8 @@ func (h *dzdistroBackupsHandler) summary(w http.ResponseWriter, r *http.Request,
 
 type dzdistroPreviewChange struct {
 	dzdistroSelection
-	Effect string `json:"effect"`
+	Effect       *string   `json:"effect"`
+	RefusalCodes *[]string `json:"refusalCodes,omitempty"`
 }
 
 type dzdistroPreview struct {
@@ -262,16 +285,18 @@ type dzdistroPreview struct {
 	Ready      bool                    `json:"ready"`
 	Blockers   []string                `json:"blockers"`
 	Changes    []dzdistroPreviewChange `json:"changes"`
+	PlanDigest json.RawMessage         `json:"planDigest,omitempty"`
 }
 
 type dzdistroOperation struct {
-	ID         string `json:"id"`
-	PreviewID  string `json:"previewId"`
-	Mode       string `json:"mode"`
-	TenantID   string `json:"tenantId"`
-	SnapshotID string `json:"snapshotId"`
-	State      string `json:"state"`
-	Code       string `json:"code,omitempty"`
+	ID           string                 `json:"id"`
+	PreviewID    string                 `json:"previewId"`
+	Mode         string                 `json:"mode"`
+	TenantID     string                 `json:"tenantId"`
+	SnapshotID   string                 `json:"snapshotId"`
+	State        string                 `json:"state"`
+	Code         string                 `json:"code,omitempty"`
+	Replacements *[]dzdistroReplacement `json:"replacements,omitempty"`
 }
 
 type dzdistroRehearsal struct {
@@ -288,32 +313,42 @@ type dzdistroSnapshot struct {
 }
 
 type dzdistroWorkerReply struct {
-	Version        int                 `json:"version"`
-	Environment    string              `json:"environment"`
-	OK             *bool               `json:"ok"`
-	Code           string              `json:"code,omitempty"`
-	PreviewEnabled *bool               `json:"previewEnabled,omitempty"`
-	ApplyEnabled   *bool               `json:"applyEnabled,omitempty"`
-	ReverseEnabled *bool               `json:"reverseEnabled,omitempty"`
-	Families       *[]string           `json:"families,omitempty"`
-	Snapshots      *[]dzdistroSnapshot `json:"snapshots,omitempty"`
-	Rehearsal      *dzdistroRehearsal  `json:"rehearsal,omitempty"`
-	Preview        *dzdistroPreview    `json:"preview,omitempty"`
-	Operation      *dzdistroOperation  `json:"operation,omitempty"`
+	dzdistroPage
+	Version          int                 `json:"version"`
+	Environment      string              `json:"environment"`
+	OK               *bool               `json:"ok"`
+	Code             string              `json:"code,omitempty"`
+	PreviewEnabled   *bool               `json:"previewEnabled,omitempty"`
+	ApplyEnabled     *bool               `json:"applyEnabled,omitempty"`
+	ReverseEnabled   *bool               `json:"reverseEnabled,omitempty"`
+	Families         *[]string           `json:"families,omitempty"`
+	OriginalEnabled  *bool               `json:"originalEnabled,omitempty"`
+	RecreateFamilies *[]string           `json:"recreateFamilies,omitempty"`
+	Snapshots        *[]dzdistroSnapshot `json:"snapshots,omitempty"`
+	Rehearsal        *dzdistroRehearsal  `json:"rehearsal,omitempty"`
+	Preview          *dzdistroPreview    `json:"preview,omitempty"`
+	Operation        *dzdistroOperation  `json:"operation,omitempty"`
 }
 
-func (reply dzdistroWorkerReply) valid(action dzdistroAction) bool {
-	if reply.Version != 1 || reply.Environment != action.Environment || reply.OK == nil {
+func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool {
+	if reply.Version != version || reply.Environment != action.Environment || reply.OK == nil {
 		return false
 	}
 	if !*reply.OK {
 		return dzdistroCode.MatchString(reply.Code)
 	}
+	if action.Action == "read-original" || action.Action == "read-plan" {
+		return version == 2 && reply.dzdistroPage.valid()
+	}
+	if reply.dzdistroPage.present() {
+		return false
+	}
 	switch action.Action {
 	case "capabilities":
 		return reply.PreviewEnabled != nil && reply.ApplyEnabled != nil && reply.ReverseEnabled != nil &&
 			reply.Families != nil &&
-			!slices.ContainsFunc(*reply.Families, func(family string) bool { return !slices.Contains(dzdistroFamilies, family) })
+			!slices.ContainsFunc(*reply.Families, func(family string) bool { return !slices.Contains(dzdistroFamilies, family) }) &&
+			reply.validV2Capabilities(version)
 	case "snapshots":
 		return reply.Snapshots != nil && len(*reply.Snapshots) <= 100 &&
 			!slices.ContainsFunc(*reply.Snapshots, func(item dzdistroSnapshot) bool {
@@ -347,9 +382,12 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction) bool {
 		}
 		for _, change := range preview.Changes {
 			if !slices.Contains(dzdistroFamilies, change.Family) || !dzdistroNumericID(change.ID) ||
-				!slices.Contains([]string{"recover", "compensate", "supersede", "preserve"}, change.Effect) {
+				!change.valid(version, preview.Mode, preview.Ready) {
 				return false
 			}
+		}
+		if !preview.validPlanDigest(version) {
+			return false
 		}
 		if action.Action == "preview-reverse" {
 			return preview.Mode == "reverse"
@@ -364,14 +402,14 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction) bool {
 			dzdistroNumericID(op.TenantID) && recoverySnapshotID.MatchString(op.SnapshotID) &&
 			slices.Contains([]string{"selective", "rollback", "reverse"}, op.Mode) &&
 			slices.Contains([]string{"running", "applied", "reversed", "failed", "held"}, op.State) &&
-			(op.Code == "" || dzdistroCode.MatchString(op.Code))
+			(op.Code == "" || dzdistroCode.MatchString(op.Code)) && op.validReplacements(version)
 	}
 }
 
 func (h *dzdistroBackupsHandler) worker(ctx context.Context, target dzdistroTarget, command string, request dzdistroWorkerAction) (dzdistroWorkerReply, bool) {
 	output, runErr := h.run(ctx, target.SSHConfig, target.SSHAlias, command, request, dzdistroResponseLimit)
 	var reply dzdistroWorkerReply
-	verified := dzdistroDecode(bytes.NewReader(output), &reply) && reply.valid(request.dzdistroAction) &&
+	verified := dzdistroDecode(bytes.NewReader(output), &reply) && reply.valid(request.dzdistroAction, request.Version) &&
 		(runErr == nil || !*reply.OK)
 	return reply, verified
 }
@@ -429,18 +467,24 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var action dzdistroAction
-	if !dzdistroDecode(http.MaxBytesReader(w, r.Body, 16384), &action) || !action.valid() {
+	if !dzdistroDecode(http.MaxBytesReader(w, r.Body, 16384), &action) {
 		reject(http.StatusBadRequest, "Invalid DZDistro backup request.")
 		return
 	}
-	target, connected := cfg.Tenant[action.Environment]
+	tenant, connected := cfg.Tenant[action.Environment]
+	target, version := tenant.dzdistroTarget, tenant.version()
 	command := "nhws-dzdistro-tenant-recovery"
 	if action.Action == "snapshots" || action.Action == "rehearse" {
 		connected = cfg.Recovery != nil
+		version = 1
 		if connected {
 			target = *cfg.Recovery
 		}
 		command = "nhws-postgres-recovery"
+	}
+	if !action.valid(version) {
+		reject(http.StatusBadRequest, "Invalid DZDistro backup request.")
+		return
 	}
 	if !connected {
 		reject(http.StatusServiceUnavailable, "This recovery worker is not configured.")
@@ -455,18 +499,22 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	timeout := 35 * time.Second
-	if slices.Contains([]string{"rehearse", "preview", "preview-reverse", "apply", "reverse"}, action.Action) {
+	if slices.Contains([]string{"rehearse", "preview", "preview-reverse", "apply", "reverse"}, action.Action) ||
+		action.Action == "read-original" && action.Cursor == nil {
 		timeout = 20 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	request := dzdistroWorkerAction{dzdistroAction: action, Version: 1, Actor: user.GetName()}
+	request := dzdistroWorkerAction{dzdistroAction: action, Version: version, Actor: user.GetName()}
 	if action.Action == "preview" {
 		request.Selection = &action.Selection
 		if action.Selection == nil {
 			empty := []dzdistroSelection{}
 			request.Selection = &empty
 		}
+	}
+	if action.Action == "read-original" || action.Action == "read-plan" {
+		request.Cursor, _ = json.Marshal(action.Cursor)
 	}
 	reply, verified := h.worker(ctx, target, command, request)
 	if !verified {

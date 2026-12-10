@@ -16,6 +16,11 @@ import {
 } from "@chakra-ui/react";
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  effectLabel,
+  OriginalRecordReader,
+  RecoveryPlanReader,
+} from "./DZDistroRecoveryPayload";
+import {
   at,
   errorText,
   families,
@@ -33,7 +38,16 @@ import {
   type Snapshot,
 } from "./dzdistroBackupsClient";
 
-function confirmationForPreview(preview: Preview, originalOperation: string) {
+type LoadedPreview = Preview & { bridgeVersion: Capabilities["version"] };
+
+function confirmationForPreview(
+  preview: LoadedPreview,
+  originalOperation: string,
+) {
+  if (preview.bridgeVersion === 2) {
+    if (!preview.planDigest) return null;
+    return `${preview.mode === "reverse" ? "REVERSE" : "APPLY"} ${preview.id} ${preview.planDigest}`;
+  }
   switch (preview.mode) {
     case "selective":
       return `RECOVER ${preview.tenantId} ${preview.snapshotId}`;
@@ -58,7 +72,8 @@ export function DZDistroTenantRecovery({
   const [records, setRecords] = useState<Selection[]>([]);
   const [family, setFamily] = useState<Family>("orders");
   const [recordId, setRecordId] = useState("");
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<LoadedPreview | null>(null);
+  const [verifiedPlanDigest, setVerifiedPlanDigest] = useState("");
   const [statusId, setStatusId] = useState("");
   const [originalOperation, setOriginalOperation] = useState("");
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -85,6 +100,7 @@ export function DZDistroTenantRecovery({
 
   function clearPreview() {
     setPreview(null);
+    setVerifiedPlanDigest("");
     setConfirmation("");
     setSubmitted(false);
   }
@@ -97,7 +113,10 @@ export function DZDistroTenantRecovery({
     clearPreview();
     setOperation(null);
     try {
-      const result = await request<{ preview: Preview }>(
+      const result = await request<{
+        preview: Preview;
+        version: Capabilities["version"];
+      }>(
         reverse
           ? {
               action: "preview-reverse",
@@ -113,7 +132,12 @@ export function DZDistroTenantRecovery({
               selection: mode === "selective" ? records : [],
             },
       );
-      setPreview(result.preview);
+      if (result.version !== capability?.version) {
+        throw new Error(
+          "The recovery bridge version changed. Reload before creating a new preview.",
+        );
+      }
+      setPreview({ ...result.preview, bridgeVersion: result.version });
       setStatusId(result.preview.id);
     } catch (failure) {
       setError(errorText(failure));
@@ -143,12 +167,18 @@ export function DZDistroTenantRecovery({
   }
 
   const phrase = preview && confirmationForPreview(preview, originalOperation);
-  const canApply =
+  const applyAvailable =
     preview?.ready &&
     Date.parse(preview.expiresAt) > Date.now() &&
     (preview.mode === "reverse"
       ? capability?.reverseEnabled
       : capability?.applyEnabled);
+  const planVerified = Boolean(
+    preview &&
+    (preview.bridgeVersion === 1 ||
+      (preview.planDigest && preview.planDigest === verifiedPlanDigest)),
+  );
+  const canApply = applyAvailable && planVerified;
   async function apply(event: FormEvent) {
     event.preventDefault();
     if (
@@ -165,12 +195,24 @@ export function DZDistroTenantRecovery({
     setError("");
     setOperation(null);
     try {
-      const result = await request<{ operation: Operation }>({
+      const result = await request<{
+        operation: Operation;
+        version: Capabilities["version"];
+      }>({
         action: preview.mode === "reverse" ? "reverse" : "apply",
         environment,
         previewId: preview.id,
         confirmation,
       });
+      if (
+        result.version !== preview.bridgeVersion ||
+        result.operation.previewId !== preview.id ||
+        result.operation.tenantId !== preview.tenantId ||
+        result.operation.snapshotId !== preview.snapshotId ||
+        result.operation.mode !== preview.mode
+      ) {
+        throw new Error("The operation reply did not match this preview.");
+      }
       setOperation(result.operation);
       setConfirmation("");
     } catch (failure) {
@@ -206,11 +248,19 @@ export function DZDistroTenantRecovery({
         <Text color="fg.muted">
           Tenant recovery requires a snapshot taken after the tenant identity
           migration and verified for this environment. This snapshot remains
-          available for PostgreSQL rehearsal.
+          available for PostgreSQL rehearsal
+          {capability?.originalEnabled && " and original record export"}.
         </Text>
       )}
       {capability && !capability.previewEnabled && (
         <Text color="fg.muted">DZDistro previews are currently disabled.</Text>
+      )}
+      {snapshot && capability?.version === 2 && capability.originalEnabled && (
+        <OriginalRecordReader
+          key={snapshot.id}
+          environment={environment}
+          snapshot={snapshot}
+        />
       )}
       {canPreview && (
         <chakra.fieldset display="grid" gap={3} disabled={busy}>
@@ -253,6 +303,17 @@ export function DZDistroTenantRecovery({
                 Supply the record IDs to recover. DZDistro checks the selected
                 records and their dependencies against current data.
               </Text>
+              {capability?.version === 2 &&
+                Boolean(capability.recreateFamilies?.length) && (
+                  <Text color="fg.muted" fontSize="sm">
+                    Missing confirmed records can be proposed as new linked
+                    postings for{" "}
+                    {capability.recreateFamilies
+                      ?.map((item) => families[item].toLowerCase())
+                      .join(", ")}
+                    .
+                  </Text>
+                )}
               <Flex gap={2} align="end" flexWrap="wrap">
                 <Field.Root flex="1" minW="10rem">
                   <Field.Label>Record family</Field.Label>
@@ -349,6 +410,16 @@ export function DZDistroTenantRecovery({
             Preview ID <Code>{preview.id}</Code> · Expires{" "}
             {at(preview.expiresAt)}
           </Text>
+          {preview.bridgeVersion === 2 && (
+            <Text fontSize="sm">
+              Mode{" "}
+              {preview.mode === "reverse"
+                ? "Reversal"
+                : preview.mode === "rollback"
+                  ? "Tenant rollback"
+                  : "Selected record recovery"}
+            </Text>
+          )}
           {preview.blockers.map((code) => (
             <Text key={code} color="fg.error">
               {refusal(code)}
@@ -369,8 +440,13 @@ export function DZDistroTenantRecovery({
                     <Table.Row key={index}>
                       <Table.Cell>{families[change.family]}</Table.Cell>
                       <Table.Cell>{change.id}</Table.Cell>
-                      <Table.Cell textTransform="capitalize">
-                        {change.effect}
+                      <Table.Cell>
+                        {effectLabel(change.effect)}
+                        {change.refusalCodes?.map((code) => (
+                          <Text key={code} color="fg.error" fontSize="sm">
+                            {refusal(code)}
+                          </Text>
+                        ))}
                       </Table.Cell>
                     </Table.Row>
                   ))}
@@ -378,7 +454,20 @@ export function DZDistroTenantRecovery({
               </Table.Root>
             </Table.ScrollArea>
           )}
-          {preview.ready && !canApply && (
+          {preview.bridgeVersion === 2 && preview.planDigest && (
+            <RecoveryPlanReader
+              key={preview.id}
+              environment={environment}
+              preview={preview}
+              onVerified={setVerifiedPlanDigest}
+            />
+          )}
+          {applyAvailable && !planVerified && (
+            <Text color="fg.muted">
+              Load and verify the complete plan to enable confirmation.
+            </Text>
+          )}
+          {preview.ready && !applyAvailable && (
             <Text color="fg.muted">
               Apply is disabled or this preview has expired.
             </Text>
@@ -447,6 +536,42 @@ export function DZDistroTenantRecovery({
               </Text>
               {operation.code && (
                 <Text color="fg.error">{refusal(operation.code)}</Text>
+              )}
+              {operation.replacements && operation.replacements.length > 0 && (
+                <Table.ScrollArea borderWidth="1px" borderRadius="md" mt={3}>
+                  <Table.Root size="sm">
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.ColumnHeader>Original record</Table.ColumnHeader>
+                        <Table.ColumnHeader>
+                          New linked posting
+                        </Table.ColumnHeader>
+                      </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                      {operation.replacements.map((replacement) => (
+                        <Table.Row
+                          key={`${replacement.family}-${replacement.id}`}
+                        >
+                          <Table.Cell>
+                            {families[replacement.family]} #{replacement.id}
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Code>
+                              {replacement.replacementNumber ??
+                                replacement.replacementId}
+                            </Code>
+                            {replacement.replacementNumber !== null && (
+                              <Text fontSize="xs" color="fg.muted">
+                                Record ID {replacement.replacementId}
+                              </Text>
+                            )}
+                          </Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </Table.Body>
+                  </Table.Root>
+                </Table.ScrollArea>
               )}
               {operation.state === "applied" && capability.reverseEnabled && (
                 <Button

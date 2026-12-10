@@ -69,6 +69,7 @@ describe("hosted DZDistro backups", () => {
           });
         case "capabilities":
           return success({
+            version: 1,
             previewEnabled: true,
             applyEnabled: true,
             reverseEnabled: true,
@@ -76,6 +77,7 @@ describe("hosted DZDistro backups", () => {
           });
         case "preview":
           return success({
+            version: 1,
             preview: {
               id: previewId,
               mode: request.mode,
@@ -95,7 +97,15 @@ describe("hosted DZDistro backups", () => {
           });
         case "apply":
           return success({
-            operation: { id: "d".repeat(32), tenantId: "42", state: "applied" },
+            version: 1,
+            operation: {
+              id: "d".repeat(32),
+              previewId,
+              mode: "rollback",
+              tenantId: "42",
+              snapshotId,
+              state: "applied",
+            },
           });
         case "rehearse":
           return success({

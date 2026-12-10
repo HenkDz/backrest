@@ -21,9 +21,9 @@ func dzdistroFixture(t *testing.T) (*dzdistroBackupsHandler, dzdistroBackupsConf
 		Operators: []string{"operator"},
 		Status:    &dzdistroTarget{sshConfig, "status-host"},
 		Recovery:  &dzdistroTarget{sshConfig, "recovery-host"},
-		Tenant: map[string]dzdistroTarget{
-			"staging":    {sshConfig, "staging-bridge"},
-			"production": {sshConfig, "production-bridge"},
+		Tenant: map[string]dzdistroTenantTarget{
+			"staging":    {dzdistroTarget: dzdistroTarget{sshConfig, "staging-bridge"}},
+			"production": {dzdistroTarget: dzdistroTarget{sshConfig, "production-bridge"}},
 		},
 		TenantSince: map[string]string{"production": "2026-12-10T03:00:00Z"},
 	}
