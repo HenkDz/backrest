@@ -123,9 +123,6 @@ const errors: Record<string, string> = {
   rehearsal_busy: "The separate recovery host is already running a rehearsal.",
   rehearsal_failed:
     "The separate host could not complete the PostgreSQL rehearsal.",
-  cursor_invalid:
-    "The recovery pages could not be continued. Start the read again.",
-  cursor_expired: "The recovery pages expired. Start the read again.",
   record_unavailable:
     "This record is unavailable for the selected tenant and snapshot.",
   replacement_writer_unqualified:
@@ -158,6 +155,15 @@ export async function request<T>(
   );
   const result = await response.json();
   if (!response.ok) {
+    if (
+      result.code === "invalid_request" &&
+      (data?.action === "read-original" || data?.action === "read-plan") &&
+      typeof data.cursor === "string"
+    ) {
+      throw new Error(
+        "The recovery pages could not be continued. Start the read again.",
+      );
+    }
     if (
       data?.action === "read-original" &&
       result.code === "schema_incompatible"
