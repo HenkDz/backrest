@@ -100,17 +100,18 @@ func TestDZDistroBackupsV2ReadPlanRefusesInvalidPagesWithoutDowngrading(t *testi
 func TestDZDistroBackupsV2ApplyBindsConfirmationAndKeepsReplacementReferences(t *testing.T) {
 	h := dzdistroV2Fixture(t)
 	preview := strings.Repeat("b", 32)
+	operation := strings.Repeat("d", 32)
 	digest := strings.Repeat("c", 64)
 	calls := 0
 	h.run = func(_ context.Context, _, alias, command string, input any, _ int) ([]byte, error) {
 		calls++
 		req := input.(dzdistroWorkerAction)
 		if alias != "production-bridge" || command != "nhws-dzdistro-tenant-recovery" ||
-			req.Version != 2 || req.PreviewID != preview {
+			req.Version != 2 || req.PreviewID != preview && (req.Action != "status" || req.OperationID != operation) {
 			t.Fatalf("mutating request was not scoped: %+v", req)
 		}
 		return []byte(`{"version":2,"environment":"production","ok":true,"operation":{"id":"` +
-			strings.Repeat("d", 32) + `","previewId":"` + preview + `","mode":"selective","tenantId":"42","snapshotId":"` +
+			operation + `","previewId":"` + preview + `","mode":"selective","tenantId":"42","snapshotId":"` +
 			testRecoverySnapshot + `","state":"applied","replacements":[{"family":"invoices","id":"9","replacementId":"10","replacementNumber":"FAC-0010"},{"family":"payments","id":"8","replacementId":"cash-16","replacementNumber":null}]}}`), nil
 	}
 	base := `{"action":"apply","environment":"production","previewId":"` + preview + `","confirmation":"`
@@ -125,7 +126,8 @@ func TestDZDistroBackupsV2ApplyBindsConfirmationAndKeepsReplacementReferences(t 
 	}
 	applied := recoveryHTTP(h, http.MethodPost, base+"APPLY "+preview+" "+digest+`"}`, true)
 	status := recoveryHTTP(h, http.MethodPost, `{"action":"status","environment":"production","previewId":"`+preview+`"}`, true)
-	for _, resp := range []string{applied.Body.String(), status.Body.String()} {
+	statusByOperation := recoveryHTTP(h, http.MethodPost, `{"action":"status","environment":"production","operationId":"`+operation+`"}`, true)
+	for _, resp := range []string{applied.Body.String(), status.Body.String(), statusByOperation.Body.String()} {
 		if !strings.Contains(resp, `"replacementNumber":"FAC-0010"`) || !strings.Contains(resp, `"replacementNumber":null`) {
 			t.Fatalf("lost replacement receipt: %s", resp)
 		}

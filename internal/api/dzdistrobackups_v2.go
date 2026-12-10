@@ -13,7 +13,7 @@ import (
 const dzdistroPageBytes = 45 << 10
 
 var dzdistroCursor = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
-var dzdistroRecreateFamilies = []string{"orders", "invoices", "payments", "stock_movements"}
+var dzdistroEconomicFamilies = []string{"orders", "invoices", "payments", "stock_movements"}
 
 func (action dzdistroAction) validPageRequest() bool {
 	if action.Mode != "" || len(action.Selection) != 0 || action.OperationID != "" || action.Confirmation != "" ||
@@ -24,7 +24,7 @@ func (action dzdistroAction) validPageRequest() bool {
 		return recoveryID.MatchString(action.PreviewID) && action.TenantID == "" && action.SnapshotID == "" && action.Record == nil
 	}
 	return action.PreviewID == "" && dzdistroNumericID(action.TenantID) && recoverySnapshotID.MatchString(action.SnapshotID) &&
-		action.Record != nil && slices.Contains(dzdistroFamilies, action.Record.Family) && dzdistroNumericID(action.Record.ID)
+		action.Record != nil && slices.Contains(dzdistroEconomicFamilies, action.Record.Family) && dzdistroNumericID(action.Record.ID)
 }
 
 func (action dzdistroAction) validConfirmation(version int) bool {
@@ -67,16 +67,16 @@ func (reply dzdistroWorkerReply) validV2Capabilities(version int) bool {
 	if version == 1 {
 		return reply.OriginalEnabled == nil && reply.RecreateFamilies == nil
 	}
-	if reply.OriginalEnabled == nil || reply.RecreateFamilies == nil || len(*reply.RecreateFamilies) > len(dzdistroRecreateFamilies) {
+	if reply.OriginalEnabled == nil || reply.RecreateFamilies == nil || len(*reply.RecreateFamilies) > len(dzdistroEconomicFamilies) {
 		return false
 	}
 	return !slices.ContainsFunc(*reply.RecreateFamilies, func(family string) bool {
-		return !slices.Contains(dzdistroRecreateFamilies, family)
+		return !slices.Contains(dzdistroEconomicFamilies, family)
 	})
 }
 
 func (change dzdistroPreviewChange) valid(version int, mode string, ready bool) bool {
-	standard := change.Effect != nil && slices.Contains([]string{"recover", "compensate", "supersede", "preserve"}, *change.Effect)
+	standard := slices.Contains([]string{"recover", "compensate", "supersede", "preserve"}, change.Effect)
 	if version == 1 {
 		return standard && change.RefusalCodes == nil
 	}
@@ -84,11 +84,10 @@ func (change dzdistroPreviewChange) valid(version int, mode string, ready bool) 
 		slices.ContainsFunc(*change.RefusalCodes, func(code string) bool { return !dzdistroCode.MatchString(code) }) {
 		return false
 	}
-	if change.Effect == nil {
-		return !ready && len(*change.RefusalCodes) != 0
+	if len(*change.RefusalCodes) != 0 {
+		return !ready && change.Effect == "preserve"
 	}
-	return len(*change.RefusalCodes) == 0 &&
-		(standard || *change.Effect == "recreate" && mode == "selective" && slices.Contains(dzdistroRecreateFamilies, change.Family))
+	return standard || change.Effect == "recreate" && mode == "selective" && slices.Contains(dzdistroEconomicFamilies, change.Family)
 }
 
 func (preview dzdistroPreview) validPlanDigest(version int) bool {
@@ -106,7 +105,7 @@ func (preview dzdistroPreview) validPlanDigest(version int) bool {
 		return false
 	}
 	return !preview.Ready || slices.ContainsFunc(preview.Changes, func(change dzdistroPreviewChange) bool {
-		return change.Effect != nil && *change.Effect != "preserve"
+		return change.Effect != "preserve"
 	})
 }
 
@@ -123,12 +122,12 @@ func (op dzdistroOperation) validReplacements(version int) bool {
 	if op.Replacements == nil || len(*op.Replacements) > 200 {
 		return false
 	}
-	if len(*op.Replacements) > 0 && (op.Mode != "selective" || op.State != "applied") {
+	if len(*op.Replacements) > 0 && (op.Mode != "selective" || op.State != "applied" && op.State != "reversed") {
 		return false
 	}
 	seen := make(map[dzdistroSelection]bool, len(*op.Replacements))
 	for _, replacement := range *op.Replacements {
-		if !slices.Contains(dzdistroRecreateFamilies, replacement.Family) || !dzdistroNumericID(replacement.ID) ||
+		if !slices.Contains(dzdistroEconomicFamilies, replacement.Family) || !dzdistroNumericID(replacement.ID) ||
 			seen[replacement.dzdistroSelection] || !dzdistroValidReference(replacement.ReplacementID) {
 			return false
 		}

@@ -18,21 +18,38 @@ const snapshot = {
   time: "2026-12-10T03:00:00Z",
   tenantEligible: true,
 };
-const original = {
+const scope = {
+  version: 2,
+  environment,
   tenantId: "42",
   snapshotId,
-  record: { family: "invoices", id: "9" },
-  businessContents: { number: "OLD-9", customerLabel: "Établissement test" },
+  repositoryId: "d".repeat(64),
+  candidateDigest: "e".repeat(64),
+};
+const recordKey = { family: "invoices", id: "9" };
+const original = {
+  scope: { ...scope, ...recordKey },
+  record: {
+    ...recordKey,
+    number: "OLD-9",
+    customerLabel: "Établissement test",
+  },
 };
 const changes = [
   { family: "invoices", id: "9", effect: "recreate", refusalCodes: [] },
   { family: "payments", id: "10", effect: "recreate", refusalCodes: [] },
 ];
-const records = changes.map((change) => ({
-  ...change,
+const records = changes.map(({ family, id, refusalCodes }) => ({
+  family,
+  id,
+  refusalCodes,
   original: { amount: "9028.50" },
-  replacement: { amount: "9028.50" },
-  projectedEffects: [{ account: "test", delta: "9028.50" }],
+  replacement: {
+    payment: { amount: "9028.50" },
+    stock: [],
+    valuation: [],
+    referenceAllocation: "new",
+  },
 }));
 
 function payload(value: object, boundary?: number) {
@@ -76,17 +93,14 @@ function mockV2({
   incompletePlan = false,
   mode = "selective",
 } = {}) {
+  const previewChanges =
+    mode === "reverse" ? [{ ...changes[0], effect: "compensate" }] : changes;
   const plan = payload({
-    previewId,
-    tenantId: "42",
-    mode,
-    snapshotId,
-    records:
-      mode === "reverse"
-        ? [{ ...records[0], effect: "compensate" }]
-        : incompletePlan
-          ? records.slice(0, 1)
-          : records,
+    scope: { ...scope, previewId, mode },
+    actionDigest: "f".repeat(64),
+    changes: incompletePlan ? previewChanges.slice(0, 1) : previewChanges,
+    records: mode === "reverse" ? records.slice(0, 1) : records,
+    blockers: [],
   });
   // The page boundary falls inside a multibyte character.
   const exportSnapshot = payload(
@@ -123,10 +137,7 @@ function mockV2({
             ready: true,
             blockers: [],
             planDigest: plan.digest,
-            changes:
-              mode === "reverse"
-                ? [{ ...changes[0], effect: "compensate" }]
-                : changes,
+            changes: previewChanges,
           },
         });
       case "read-plan":
@@ -233,7 +244,7 @@ describe("DZDistro recovery bridge v2", () => {
         environment,
         tenantId: "42",
         snapshotId,
-        record: original.record,
+        record: recordKey,
       });
       fireEvent.click(
         screen.getByRole("button", { name: "Export original JSON" }),
@@ -280,6 +291,21 @@ describe("DZDistro recovery bridge v2", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check status" }));
     await waitFor(() => expect(calls("status")).toHaveLength(1));
     expect(await screen.findByText("FAC-0019")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Look up status by"), {
+      target: { value: "operationId" },
+    });
+    fireEvent.change(screen.getByLabelText("Operation ID for status"), {
+      target: { value: operationId },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    await waitFor(() =>
+      expect(calls("status")[1]).toEqual({
+        action: "status",
+        environment,
+        operationId,
+      }),
+    );
+    expect(await screen.findByText("cash-20")).toBeVisible();
   });
 
   it("keeps confirmation unavailable after an otherwise valid page sequence changes the bytes", async () => {

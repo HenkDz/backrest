@@ -41,7 +41,7 @@ export type Capabilities = {
   recreateFamilies?: Family[];
 };
 export type RecoveryEffect =
-  "recover" | "compensate" | "supersede" | "preserve" | "recreate" | null;
+  "recover" | "compensate" | "supersede" | "preserve" | "recreate";
 export type Preview = {
   id: string;
   mode: Mode;
@@ -126,6 +126,13 @@ const errors: Record<string, string> = {
   cursor_invalid:
     "The recovery pages could not be continued. Start the read again.",
   cursor_expired: "The recovery pages expired. Start the read again.",
+  record_unavailable:
+    "This record is unavailable for the selected tenant and snapshot.",
+  replacement_writer_unqualified:
+    "DZDistro has not qualified a replacement writer for this record family.",
+  already_recreated: "This original already has a linked replacement.",
+  batch_replacement_unqualified:
+    "Preview this record on its own to check whether it can be recreated.",
 };
 
 export function refusal(code: string) {

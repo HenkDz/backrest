@@ -185,7 +185,11 @@ func (action dzdistroAction) valid(version int) bool {
 			return recoveryID.MatchString(action.PreviewID) && action.OperationID == "" &&
 				action.validConfirmation(version)
 		case "status":
-			return recoveryID.MatchString(action.PreviewID) && action.OperationID == "" && action.Confirmation == ""
+			if action.Confirmation != "" {
+				return false
+			}
+			return (recoveryID.MatchString(action.PreviewID) && action.OperationID == "") ||
+				(version == 2 && action.PreviewID == "" && recoveryID.MatchString(action.OperationID))
 		case "preview-reverse":
 			return action.PreviewID == "" && recoveryID.MatchString(action.OperationID) && action.Confirmation == ""
 		default:
@@ -272,7 +276,7 @@ func (h *dzdistroBackupsHandler) summary(w http.ResponseWriter, r *http.Request,
 
 type dzdistroPreviewChange struct {
 	dzdistroSelection
-	Effect       *string   `json:"effect"`
+	Effect       string    `json:"effect"`
 	RefusalCodes *[]string `json:"refusalCodes,omitempty"`
 }
 
@@ -398,7 +402,9 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool 
 		if op == nil {
 			return action.Action == "status"
 		}
-		return recoveryID.MatchString(op.ID) && op.PreviewID == action.PreviewID &&
+		return recoveryID.MatchString(op.ID) && recoveryID.MatchString(op.PreviewID) &&
+			(action.PreviewID == "" || op.PreviewID == action.PreviewID) &&
+			(action.OperationID == "" || op.ID == action.OperationID) &&
 			dzdistroNumericID(op.TenantID) && recoverySnapshotID.MatchString(op.SnapshotID) &&
 			slices.Contains([]string{"selective", "rollback", "reverse"}, op.Mode) &&
 			slices.Contains([]string{"running", "applied", "reversed", "failed", "held"}, op.State) &&

@@ -33,7 +33,8 @@ const economicFamilies = [
   "stock_movements",
 ] as const;
 
-export function effectLabel(effect: RecoveryEffect) {
+export function effectLabel(effect: RecoveryEffect, refusalCodes?: string[]) {
+  if (refusalCodes?.length) return "Refused";
   switch (effect) {
     case "recreate":
       return "Recreate as new";
@@ -45,8 +46,6 @@ export function effectLabel(effect: RecoveryEffect) {
       return "Supersede";
     case "preserve":
       return "Preserve";
-    case null:
-      return "Refused";
   }
 }
 
@@ -313,40 +312,42 @@ export function RecoveryPlanReader({
             >
               <Heading size="sm">
                 {families[record.family]} #{record.id} ·{" "}
-                {effectLabel(record.effect)}
+                {effectLabel(record.effect, record.refusalCodes)}
               </Heading>
               {record.refusalCodes.map((code) => (
                 <Text key={code} color="fg.error">
                   {refusal(code)}
                 </Text>
               ))}
-              <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
-                <Stack minW={0}>
-                  <Text fontWeight="medium">Original posting</Text>
-                  {record.original ? (
-                    <JsonContents value={record.original} />
-                  ) : (
-                    <Text color="fg.muted">None</Text>
-                  )}
-                </Stack>
-                <Stack minW={0}>
-                  <Text fontWeight="medium">Proposed replacement</Text>
-                  {record.effect === "recreate" && (
-                    <Text color="fg.muted" fontSize="sm">
-                      Number or reference assigned on apply.
-                    </Text>
-                  )}
-                  {record.replacement ? (
-                    <JsonContents value={record.replacement} />
-                  ) : (
-                    <Text color="fg.muted">None</Text>
-                  )}
-                </Stack>
-              </SimpleGrid>
-              {record.projectedEffects.length !== 0 && (
+              {record.posting && (
+                <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
+                  <Stack minW={0}>
+                    <Text fontWeight="medium">Original posting</Text>
+                    {record.posting.original ? (
+                      <JsonContents value={record.posting.original} />
+                    ) : (
+                      <Text color="fg.muted">None</Text>
+                    )}
+                  </Stack>
+                  <Stack minW={0}>
+                    <Text fontWeight="medium">Proposed replacement</Text>
+                    {record.effect === "recreate" && (
+                      <Text color="fg.muted" fontSize="sm">
+                        Number or reference assigned on apply.
+                      </Text>
+                    )}
+                    {record.posting.replacement ? (
+                      <JsonContents value={record.posting.replacement} />
+                    ) : (
+                      <Text color="fg.muted">None</Text>
+                    )}
+                  </Stack>
+                </SimpleGrid>
+              )}
+              {!!record.posting?.projectedEffects?.length && (
                 <Stack>
                   <Text fontWeight="medium">Projected effects</Text>
-                  <JsonContents value={record.projectedEffects} />
+                  <JsonContents value={record.posting.projectedEffects} />
                 </Stack>
               )}
             </Stack>

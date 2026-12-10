@@ -75,6 +75,9 @@ export function DZDistroTenantRecovery({
   const [preview, setPreview] = useState<LoadedPreview | null>(null);
   const [verifiedPlanDigest, setVerifiedPlanDigest] = useState("");
   const [statusId, setStatusId] = useState("");
+  const [statusBy, setStatusBy] = useState<"previewId" | "operationId">(
+    "previewId",
+  );
   const [originalOperation, setOriginalOperation] = useState("");
   const [operation, setOperation] = useState<Operation | null>(null);
   const [confirmation, setConfirmation] = useState("");
@@ -138,6 +141,7 @@ export function DZDistroTenantRecovery({
         );
       }
       setPreview({ ...result.preview, bridgeVersion: result.version });
+      setStatusBy("previewId");
       setStatusId(result.preview.id);
     } catch (failure) {
       setError(errorText(failure));
@@ -154,11 +158,11 @@ export function DZDistroTenantRecovery({
       const result = await request<{ operation?: Operation | null }>({
         action: "status",
         environment,
-        previewId: id,
+        [statusBy]: id,
       });
       setOperation(result.operation ?? null);
       if (!result.operation)
-        setError("The worker has no recorded operation for this preview.");
+        setError("The worker has no recorded operation for this ID.");
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -441,7 +445,7 @@ export function DZDistroTenantRecovery({
                       <Table.Cell>{families[change.family]}</Table.Cell>
                       <Table.Cell>{change.id}</Table.Cell>
                       <Table.Cell>
-                        {effectLabel(change.effect)}
+                        {effectLabel(change.effect, change.refusalCodes)}
                         {change.refusalCodes?.map((code) => (
                           <Text key={code} color="fg.error" fontSize="sm">
                             {refusal(code)}
@@ -513,8 +517,34 @@ export function DZDistroTenantRecovery({
           pt={4}
         >
           <Flex gap={2} wrap="wrap" align="end">
+            {capability.version === 2 && (
+              <Field.Root minW="10rem" flex="1">
+                <Field.Label>Look up status by</Field.Label>
+                <NativeSelect.Root>
+                  <NativeSelect.Field
+                    value={statusBy}
+                    onChange={(event) => {
+                      setStatusBy(
+                        event.target.value === "operationId"
+                          ? "operationId"
+                          : "previewId",
+                      );
+                      setStatusId("");
+                    }}
+                  >
+                    <option value="previewId">Preview ID</option>
+                    <option value="operationId">Operation ID</option>
+                  </NativeSelect.Field>
+                  <NativeSelect.Indicator />
+                </NativeSelect.Root>
+              </Field.Root>
+            )}
             <Field.Root minW="12rem" flex="1">
-              <Field.Label>Preview ID for operation status</Field.Label>
+              <Field.Label>
+                {statusBy === "operationId"
+                  ? "Operation ID for status"
+                  : "Preview ID for operation status"}
+              </Field.Label>
               <Input
                 value={statusId}
                 onChange={(event) => setStatusId(event.target.value)}
