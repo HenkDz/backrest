@@ -350,14 +350,14 @@ function RecoveryWorkspace({
       </Section>
       {selected && (
         <WholeEnvironment
-          key={selected.id}
+          key={`rehearsal-${selected.id}`}
           environment={environment}
           snapshot={selected}
         />
       )}
       {summary.tenantConfigured.includes(environment) && (
         <DZDistroTenantRecovery
-          key={selected?.id ?? "status"}
+          key={`tenant-${selected?.id ?? "status"}`}
           environment={environment}
           snapshot={selected}
         />
