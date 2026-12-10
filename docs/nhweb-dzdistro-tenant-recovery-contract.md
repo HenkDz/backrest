@@ -1,0 +1,54 @@
+# DZDistro tenant recovery bridge
+
+Backrest is the operator interface. DZDistro owns live previews, writes, tenant isolation, conflict detection, and the recovery journal. The separate recovery host validates PostgreSQL backups from off-host restic. Uploaded files need their own versioned backup target and recovery workflow.
+
+## Transport
+
+Provide a DZDistro-side forced SSH command named `nhws-dzdistro-tenant-recovery`, backed by an application command that processes one JSON object on stdin and writes one JSON object on stdout. Use a dedicated restricted key, a private verified host alias for each environment, and a local wrapper that pins the actual DZDistro runtime and environment. The app command must treat these identities as server-owned. The SSH client supplies the authenticated Backrest operator name for attribution. DZDistro must accept requests only from the provisioned bridge principal and validate the operator against its own recovery allowlist. No browser credentials or database secrets cross this interface.
+
+Every request has `version: 1`, `environment: "staging" | "production"`, `actor`, and `action`. Reject duplicate or unknown fields, unsupported versions, wrong environment and missing authorization. Success replies include `version`, `environment`, and `ok: true`. Rejections return `ok: false` and a stable `code`, never exception text, record values, credentials or SQL. IDs and counters are returned as strings where PostgreSQL bigint precision matters. Limit requests and replies to 64 KiB. Keep detailed private diagnostics and an operation reference on the DZDistro side. The bridge must expose only these actions.
+
+| Action | Additional request fields | Success fields |
+| --- | --- | --- |
+| `capabilities` | None | `previewEnabled`, `applyEnabled`, `reverseEnabled` booleans and `families` array |
+| `preview` | `mode`, `tenantId`, `snapshotId`, `selection` | `preview` object described below |
+| `apply` | `previewId`, `confirmation` | `operation` object described below |
+| `preview-reverse` | `operationId` | `preview` object described below, with mode `reverse` |
+| `reverse` | `previewId`, `confirmation` | `operation` object described below |
+| `status` | `previewId` | `operation` object, or `null` if execution has not started |
+
+`tenantId` is a canonical positive decimal string. `snapshotId` is a full lowercase 64-hex restic ID. `previewId` and `operationId` are server-issued opaque lowercase 32-hex IDs. `mode` in a preview request is `selective` or `rollback`. A selective `selection` contains 1 to 100 unique `{family, id}` pairs, where `id` is the aggregate's positive decimal ID. Rollback requires an empty selection and evaluates the full tenant business scope.
+
+A `preview` returns `id`, `mode`, `tenantId`, `snapshotId`, `expiresAt` (RFC 3339), `ready`, `blockers` (stable code strings) and `changes`. Each change is `{family, id, effect}` with effect `recover`, `compensate`, `supersede` or `preserve`. The response describes the complete proposed effects with a bound of 200 entries. Return a blocked preview with `plan_too_large` when this version cannot show the complete plan. No record bodies. Ready previews must have a genuine change and no blockers. The server derives and verifies these exact confirmation phrases:
+
+- Selective recovery uses `RECOVER <tenantId> <full snapshotId>`.
+- Tenant rollback uses `ROLL BACK <tenantId> <full snapshotId>`.
+- Reversing an applied operation uses `REVERSE <tenantId> <full snapshotId> <operationId>`.
+
+The persisted preview additionally binds the actor, immutable tenant identity, environment, repository identity, candidate digest, exact selection and action digest, live revision, expiry and, for reversal, the original operation ID. The server reloads this immutable preview for apply or reverse. Use a stable tenant identity across the snapshot and live database. Prove identity from the tenant's immutable incarnation data as well as its numeric ID and refuse any ambiguous or reused identity. A change to the selected tenant or a relevant dependency invalidates the preview. Apply repeats the same validation under the tenant fence and database locks. The same preview ID is the idempotency key. A repeated request may return its recorded operation but must never execute a second time. Updates to the same tenant and shared-reference conflicts must fail closed, including when another recovery process races the request.
+
+An `operation` returns `id`, `previewId`, `mode`, `tenantId`, `snapshotId`, `state` and optionally `code`. States are `running`, `applied`, `reversed`, `failed` and `held`. Status is scoped to the originating authorized actor and environment. After an interrupted request Backrest reads status. If effects cannot be determined, the operation stays held until ownership and commit evidence can be reconciled. Use stable refusal codes including `disabled`, `forbidden`, `invalid_request`, `snapshot_unavailable`, `schema_incompatible`, `tenant_identity_mismatch`, `dependency_uncovered`, `preview_stale`, `preview_expired`, `confirmation_mismatch`, `tenant_busy`, `reversal_conflict` and `operation_held`.
+
+## Trusted candidate and record families
+
+DZDistro's candidate adapter resolves the full snapshot through server-owned, environment-pinned configuration, independently of anything Backrest displays. It must verify the expected restic repository ID, source tag, hostname and exact archive path before import. It reads the candidate through a dedicated read-only connection to a disposable PostgreSQL copy with no application writers, no production credentials and no live database on the same cluster. Use a bounded archive import as a restricted database role, and check migration and schema compatibility before mapping data. Tenant recovery requires the immutable tenant incarnation UUID added and backfilled by the DZDistro migration. Reject older snapshots with `schema_incompatible` when the UUID is absent. Those snapshots remain eligible for standalone PostgreSQL rehearsal. A test adapter may use a labelled disposable database. A missing trusted adapter disables live preview and apply. Do not accept database endpoints, archives, arbitrary SQL, candidate rows, object names or credentials from Backrest or the browser.
+
+| Family | Root records | Required handling |
+| --- | --- | --- |
+| `orders` | `documents` of type `customer_order` or `supplier_order` | Own document lines and verify relationships, conversion/fulfillment lineage and current custody. |
+| `invoices` | `documents` of type `invoice` or `route_invoice` | Own document lines and verify source documents, allocations, VAT and every linked ledger effect. |
+| `payments` | Payment operations represented by `cash_ledger_entries` and `debt_ledger_entries` | Identify the canonical operation and prove cash/debt pairing, allocations, append-only reversal and settlement/custody. A cash/debt row without a provable operation is blocked. |
+| `stock_movements` | `stock_movements` | Verify the source operation, lots, reservations, warehouse/route custody and stock projections using existing writer and replay contracts. |
+| `customers` | `customers` | Verify tenant ownership, canonical identity, uniqueness and references. Keep portal credentials and shared authority out of the recovery set. |
+
+A family adapter registers its canonical root keys, ownership, closure, conflict rules, supported recovery writer and verification. For `payments`, the numeric root identifier is the canonical cash ledger entry ID for paired operations. Debt-only operations without this root are blocked in v1. The scope covers dependencies only where an explicit rule exists, including indirect or polymorphic ownership. Reject foreign collisions and uncovered dependent records. Add support by registering another explicit adapter, with tests. No generic row importer.
+
+Selective recovery preserves live-only rows and existing valid values. Existing identical aggregates are unchanged. Existing differing aggregates block by default. Recover missing records only when the complete aggregate can be safely applied through supported DZDistro writers or compensations. Apply stock, payment and confirmed-document effects through application authority and audit. Tenant rollback previews every superseded business record, requires complete coverage of the tenant's change closure and refuses otherwise. Security settings, authentication, identity/access revocations, platform controls, shared authority and audit history remain outside recovery.
+
+## Fence, audit and reversal
+
+- Persist a tenant-specific fence owner and revision/epoch. Prove that new and in-flight writers through ERP, portal, Driver, POS, queues, scheduled jobs and offline replay cannot mutate the tenant while apply or reversal holds the fence. Enforce ownership for indirect rows, reject stale offline work after an epoch change, preserve replay identities, and keep unrelated tenants operating. A maintenance flag alone is insufficient. Keep the fence on uncertain results with an explicit incident status. Coordinate schema changes and release maintenance so an incompatible deployment cannot race recovery.
+- Before mutation, save an access-controlled, encrypted and integrity-checked before-image of the complete tenant change closure, with a journal entry that binds the operation and rollback artifact. Before reversing, save a new before-image covering the reversal. If a before-image cannot be written and verified, stop. Keep it private and accessible for the documented reversal window.
+- Record durable intent and terminal result with actor, action/mode, environment, tenant identity, full snapshot, repository identity, exact plan/revision digests, operation ID, fence epoch, artifact reference/digest, time, and safe failure code. Keep audit history append-only. Avoid row values and secrets in logs and bridge responses.
+- Apply transactionally. Verify ownership, document relationships, stock, cash, debt, custody and projections before committing. Reversal uses its own preview and confirmation under the same fence. It refuses if newer work conflicts and preserves the committed operation's audit and replay history. If the worker dies before the terminal response, derive the result from the transactional operation journal without replaying effects.
+- Use disposable PostgreSQL with at least two tenants and shared identities. Verify both modes, reversal, unrelated tenant equality, in-flight and queued writers, offline epoch invalidation, stale preview and duplicate confirmation, cross-tenant relationships, mismatched snapshot/environment, incompatible schema, missing artifact, ambiguous failure before/after commit and secret-free errors. Only advertise apply and reversal after their gates and tests are in place.

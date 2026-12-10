@@ -110,6 +110,12 @@ const DatabaseRestore = React.lazy(() =>
   })),
 );
 
+const DZDistroBackups = React.lazy(() =>
+  import("../features/recovery/DZDistroBackups").then((m) => ({
+    default: m.DZDistroBackups,
+  })),
+);
+
 const PlanView = React.lazy(() =>
   import("../features/plans/PlanView").then((m) => ({
     default: m.PlanView,
@@ -660,10 +666,14 @@ const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
           width="full"
           justifyContent="flex-start"
           borderRadius="0"
-          bg={isActive("/database-restore") ? "bg.muted" : undefined}
-          onClick={() => handleNav("/database-restore")}
+          bg={
+            isActive("/dzdistro-backups") || isActive("/database-restore")
+              ? "bg.muted"
+              : undefined
+          }
+          onClick={() => handleNav("/dzdistro-backups")}
         >
-          <FiDatabase /> Database recovery
+          <FiDatabase /> DZDistro backups
         </Button>
 
         {/* PLANS SECTION */}
@@ -988,6 +998,16 @@ export const App: React.FC = () => {
               }
             >
               <Routes>
+                <Route
+                  path="/dzdistro-backups"
+                  element={
+                    <MainContentAreaTemplate
+                      breadcrumbs={[{ title: "DZDistro backups" }]}
+                    >
+                      <DZDistroBackups />
+                    </MainContentAreaTemplate>
+                  }
+                />
                 <Route
                   path="/database-restore"
                   element={

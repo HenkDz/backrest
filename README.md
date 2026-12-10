@@ -1,6 +1,6 @@
-> **NHWeb Services Backups fork:** branded administration and a guided,
-> staging-only DZDistro database restore workflow. Restic remains the encryption
-> engine. See [the workflow and deployment contract](docs/nhweb-staging-recovery.md).
+> **NHWeb Services Backups fork:** [DZDistro staging and production backup dashboard](docs/nhweb-hosted-dzdistro-backups.md)
+> with a separate-host PostgreSQL rehearsal and [guided staging restore](docs/nhweb-staging-recovery.md).
+> Restic provides backup encryption.
 > Modified versions remain under the upstream GPLv3 license; Backrest attribution
 > and upstream source history are retained.
 

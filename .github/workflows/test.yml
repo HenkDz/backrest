@@ -39,6 +39,12 @@ jobs:
           docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$PWD/scripts:/tests:ro" --entrypoint python3 nhws-recovery-fixture:local \
             /tests/test_nhws_recovery_postgres.py nhws-recovery-test-ci
+      - name: Rehearse both repositories with the source database gone
+        run: |
+          docker pull postgres:18-alpine
+          docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/scripts:/tests:ro" --entrypoint python3 nhws-recovery-fixture:local \
+            -B /tests/test_nhws_postgres_recovery.py
 
   test-nix:
     runs-on: ubuntu-latest
