@@ -73,6 +73,7 @@ function calls(action: string) {
 function mockV2({
   previewEnabled = true,
   corruptPlan = false,
+  incompletePlan = false,
   mode = "selective",
 } = {}) {
   const plan = payload({
@@ -81,7 +82,11 @@ function mockV2({
     mode,
     snapshotId,
     records:
-      mode === "reverse" ? [{ ...records[0], effect: "compensate" }] : records,
+      mode === "reverse"
+        ? [{ ...records[0], effect: "compensate" }]
+        : incompletePlan
+          ? records.slice(0, 1)
+          : records,
   });
   // The page boundary falls inside a multibyte character.
   const exportSnapshot = payload(
@@ -285,6 +290,21 @@ describe("DZDistro recovery bridge v2", () => {
     fireEvent.click(await previewSelected());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "did not match its digest",
+    );
+    expect(
+      screen.queryByLabelText("Type the exact confirmation"),
+    ).not.toBeInTheDocument();
+    expect(calls("apply")).toHaveLength(0);
+  });
+
+  it("rejects a digest-valid plan that omits a proposed change", async () => {
+    mockV2({ incompletePlan: true });
+    render(
+      <DZDistroTenantRecovery environment={environment} snapshot={snapshot} />,
+    );
+    fireEvent.click(await previewSelected());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "does not contain all the proposed changes",
     );
     expect(
       screen.queryByLabelText("Type the exact confirmation"),

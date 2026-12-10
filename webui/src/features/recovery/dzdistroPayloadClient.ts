@@ -177,6 +177,8 @@ function isPlanRecord(value: unknown): value is PlanRecord {
     ) &&
     (value.original === null || isObject(value.original)) &&
     (value.replacement === null || isObject(value.replacement)) &&
+    (value.effect !== "recreate" ||
+      (isObject(value.original) && isObject(value.replacement))) &&
     Array.isArray(value.projectedEffects)
   );
 }
@@ -210,9 +212,22 @@ export async function readPlan(
     !Array.isArray(records) ||
     !records.every(isPlanRecord)
   ) {
-    throw new Error(
-      "The recovery plan does not match the approved preview scope.",
-    );
+    throw new Error("The recovery plan does not match this preview.");
+  }
+  if (preview.ready) {
+    const key = (record: Selection & { effect: RecoveryEffect }) =>
+      `${record.family}:${record.id}:${record.effect}`;
+    const reviewed = new Set(records.map(key));
+    if (
+      preview.changes.some((change) => !reviewed.has(key(change))) ||
+      records.some(
+        (record) => record.effect === null || record.refusalCodes.length !== 0,
+      )
+    ) {
+      throw new Error(
+        "The recovery plan does not contain all the proposed changes.",
+      );
+    }
   }
   return { records, digest: result.digest };
 }

@@ -26,6 +26,13 @@ import {
 } from "./dzdistroBackupsClient";
 import { readOriginal, readPlan } from "./dzdistroPayloadClient";
 
+const economicFamilies = [
+  "orders",
+  "invoices",
+  "payments",
+  "stock_movements",
+] as const;
+
 export function effectLabel(effect: RecoveryEffect) {
   switch (effect) {
     case "recreate":
@@ -160,9 +167,9 @@ export function OriginalRecordReader({
                     clear();
                   }}
                 >
-                  {Object.entries(families).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
+                  {economicFamilies.map((item) => (
+                    <option key={item} value={item}>
+                      {families[item]}
                     </option>
                   ))}
                 </NativeSelect.Field>
