@@ -136,3 +136,14 @@ func TestDZDistroBackupsDoesNotRetryOrExposeUncertainApply(t *testing.T) {
 		t.Fatalf("uncertain apply was not contained: %s", resp.Body)
 	}
 }
+
+func TestDZDistroBackupsPreservesEmptyCapabilities(t *testing.T) {
+	h, _ := dzdistroFixture(t)
+	h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
+		return []byte(`{"version":1,"environment":"staging","ok":true,"previewEnabled":false,"applyEnabled":false,"reverseEnabled":false,"families":[]}`), nil
+	}
+	resp := recoveryHTTP(h, http.MethodPost, `{"action":"capabilities","environment":"staging"}`, true)
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"families":[]`) {
+		t.Fatalf("empty capability response was lost: %s", resp.Body)
+	}
+}

@@ -295,7 +295,7 @@ type dzdistroWorkerReply struct {
 	PreviewEnabled *bool               `json:"previewEnabled,omitempty"`
 	ApplyEnabled   *bool               `json:"applyEnabled,omitempty"`
 	ReverseEnabled *bool               `json:"reverseEnabled,omitempty"`
-	Families       []string            `json:"families,omitempty"`
+	Families       *[]string           `json:"families,omitempty"`
 	Snapshots      *[]dzdistroSnapshot `json:"snapshots,omitempty"`
 	Rehearsal      *dzdistroRehearsal  `json:"rehearsal,omitempty"`
 	Preview        *dzdistroPreview    `json:"preview,omitempty"`
@@ -312,7 +312,8 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction) bool {
 	switch action.Action {
 	case "capabilities":
 		return reply.PreviewEnabled != nil && reply.ApplyEnabled != nil && reply.ReverseEnabled != nil &&
-			!slices.ContainsFunc(reply.Families, func(family string) bool { return !slices.Contains(dzdistroFamilies, family) })
+			reply.Families != nil &&
+			!slices.ContainsFunc(*reply.Families, func(family string) bool { return !slices.Contains(dzdistroFamilies, family) })
 	case "snapshots":
 		return reply.Snapshots != nil && len(*reply.Snapshots) <= 100 &&
 			!slices.ContainsFunc(*reply.Snapshots, func(item dzdistroSnapshot) bool {
@@ -335,7 +336,7 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction) bool {
 		preview := reply.Preview
 		if preview == nil || !recoveryID.MatchString(preview.ID) || !dzdistroNumericID(preview.TenantID) ||
 			!recoverySnapshotID.MatchString(preview.SnapshotID) || !dzdistroValidTime(preview.ExpiresAt) ||
-			len(preview.Blockers) > 200 || len(preview.Changes) > 200 ||
+			preview.Blockers == nil || preview.Changes == nil || len(preview.Blockers) > 200 || len(preview.Changes) > 200 ||
 			preview.Ready && (len(preview.Blockers) != 0 || len(preview.Changes) == 0) {
 			return false
 		}
