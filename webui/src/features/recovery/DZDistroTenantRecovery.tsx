@@ -37,25 +37,39 @@ import {
   type Selection,
   type Snapshot,
 } from "./dzdistroBackupsClient";
+import { sha256Hex } from "./dzdistroPayloadClient";
 
-type LoadedPreview = Preview & { bridgeVersion: Capabilities["version"] };
+type LoadedPreview = Preview & {
+  bridgeVersion: Capabilities["version"];
+  confirmationPhrase: string | null;
+};
 
-function confirmationForPreview(
-  preview: LoadedPreview,
-  originalOperation: string,
+async function confirmationForPreview(
+  preview: Preview,
+  version: Capabilities["version"],
 ) {
-  if (preview.bridgeVersion === 2) {
-    if (!preview.planDigest) return null;
-    return `${preview.mode === "reverse" ? "REVERSE" : "APPLY"} ${preview.id} ${preview.planDigest}`;
-  }
-  switch (preview.mode) {
-    case "selective":
-      return `RECOVER ${preview.tenantId} ${preview.snapshotId}`;
-    case "rollback":
-      return `ROLL BACK ${preview.tenantId} ${preview.snapshotId}`;
-    case "reverse":
-      return `REVERSE ${preview.tenantId} ${preview.snapshotId} ${originalOperation}`;
-  }
+  const digest =
+    version === 2
+      ? preview.planDigest
+      : await sha256Hex(
+          new TextEncoder().encode(
+            JSON.stringify([
+              preview.id,
+              preview.mode,
+              preview.tenantId,
+              preview.snapshotId,
+              preview.changes.map(({ family, id, effect }) => [
+                family,
+                id,
+                effect,
+              ]),
+              preview.blockers,
+            ]),
+          ),
+        );
+  return digest
+    ? `${preview.mode === "reverse" ? "REVERSE" : "APPLY"} ${preview.id} ${digest}`
+    : null;
 }
 
 export function DZDistroTenantRecovery({
@@ -140,7 +154,19 @@ export function DZDistroTenantRecovery({
           "The recovery bridge version changed. Reload before creating a new preview.",
         );
       }
-      setPreview({ ...result.preview, bridgeVersion: result.version });
+      const confirmationPhrase = result.preview.ready
+        ? await confirmationForPreview(result.preview, result.version).catch(
+            (failure) => {
+              setError(errorText(failure));
+              return null;
+            },
+          )
+        : null;
+      setPreview({
+        ...result.preview,
+        bridgeVersion: result.version,
+        confirmationPhrase,
+      });
       setStatusBy("previewId");
       setStatusId(result.preview.id);
     } catch (failure) {
@@ -170,7 +196,7 @@ export function DZDistroTenantRecovery({
     }
   }
 
-  const phrase = preview && confirmationForPreview(preview, originalOperation);
+  const phrase = preview?.confirmationPhrase;
   const applyAvailable =
     preview?.ready &&
     Date.parse(preview.expiresAt) > Date.now() &&
@@ -182,7 +208,7 @@ export function DZDistroTenantRecovery({
     (preview.bridgeVersion === 1 ||
       (preview.planDigest && preview.planDigest === verifiedPlanDigest)),
   );
-  const canApply = applyAvailable && planVerified;
+  const canApply = applyAvailable && planVerified && Boolean(phrase);
   async function apply(event: FormEvent) {
     event.preventDefault();
     if (
@@ -414,16 +440,14 @@ export function DZDistroTenantRecovery({
             Preview ID <Code>{preview.id}</Code> · Expires{" "}
             {at(preview.expiresAt)}
           </Text>
-          {preview.bridgeVersion === 2 && (
-            <Text fontSize="sm">
-              Mode{" "}
-              {preview.mode === "reverse"
-                ? "Reversal"
-                : preview.mode === "rollback"
-                  ? "Tenant rollback"
-                  : "Selected record recovery"}
-            </Text>
-          )}
+          <Text fontSize="sm">
+            Mode{" "}
+            {preview.mode === "reverse"
+              ? "Reversal"
+              : preview.mode === "rollback"
+                ? "Tenant rollback"
+                : "Selected record recovery"}
+          </Text>
           {preview.blockers.map((code) => (
             <Text key={code} color="fg.error">
               {refusal(code)}

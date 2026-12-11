@@ -1,7 +1,10 @@
+import { webcrypto } from "node:crypto";
+import { TextEncoder } from "node:util";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders as render } from "../../test/render";
 import { DZDistroBackups } from "./DZDistroBackups";
+import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
 
 const fetchBackup = vi.hoisted(() => vi.fn());
 vi.mock("../../api/client", () => ({ authenticatedFetch: fetchBackup }));
@@ -9,6 +12,13 @@ vi.mock("../../api/client", () => ({ authenticatedFetch: fetchBackup }));
 const snapshotId = "a".repeat(64);
 const oldSnapshotId = "b".repeat(64);
 const previewId = "c".repeat(32);
+const rollbackPreviewId = "0123456789abcdef0123456789abcdef";
+const reversePreviewId = "e".repeat(32);
+const originalOperationId = "f".repeat(32);
+// Known values from DZDistro's v1PlanDigest at 0016e7b.
+const selectivePhrase = `APPLY ${previewId} 8885826c5c6b28bbfda7c81c4bf66497d17c5e6cc703c9214ff3197e61c98e92`;
+const rollbackPhrase = `APPLY ${rollbackPreviewId} 165ac79bc443e397ef4cafe06204b1c23706db1af35d301180a28efb87eee34c`;
+const reversePhrase = `REVERSE ${reversePreviewId} 330b8f9569ea72c7e286239e0444249ec96432eb65bca3dd885d4a902147343c`;
 const time = "2026-12-10T03:00:00Z";
 const oldTime = "2026-12-09T03:00:00Z";
 
@@ -34,6 +44,8 @@ async function chooseSnapshot(id: string) {
 
 describe("hosted DZDistro backups", () => {
   beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("TextEncoder", TextEncoder);
     fetchBackup.mockReset();
     fetchBackup.mockImplementation(async (_url, options?: RequestInit) => {
       const request = body(options);
@@ -76,35 +88,52 @@ describe("hosted DZDistro backups", () => {
             families: ["orders", "customers"],
           });
         case "preview":
+        case "preview-reverse": {
+          const mode =
+            request.action === "preview-reverse" ? "reverse" : request.mode;
           return success({
             version: 1,
             preview: {
-              id: previewId,
-              mode: request.mode,
+              id:
+                mode === "rollback"
+                  ? rollbackPreviewId
+                  : mode === "reverse"
+                    ? reversePreviewId
+                    : previewId,
+              mode,
               snapshotId,
               tenantId: "42",
               expiresAt: "2099-12-10T03:10:00Z",
               ready: true,
               blockers: [],
-              changes: [
-                {
-                  family: "orders",
-                  id: "15",
-                  effect: request.mode === "rollback" ? "supersede" : "recover",
-                },
-              ],
+              changes:
+                mode === "rollback"
+                  ? [
+                      { family: "customers", id: "73", effect: "recover" },
+                      { family: "customers", id: "91", effect: "supersede" },
+                    ]
+                  : [
+                      {
+                        family: "orders",
+                        id: "15",
+                        effect: mode === "reverse" ? "compensate" : "recover",
+                      },
+                      { family: "customers", id: "3", effect: "preserve" },
+                    ],
             },
           });
+        }
         case "apply":
+        case "reverse":
           return success({
             version: 1,
             operation: {
               id: "d".repeat(32),
-              previewId,
-              mode: "rollback",
+              previewId: request.previewId,
+              mode: request.action === "reverse" ? "reverse" : "rollback",
               tenantId: "42",
               snapshotId,
-              state: "applied",
+              state: request.action === "reverse" ? "reversed" : "applied",
             },
           });
         case "rehearse":
@@ -121,6 +150,8 @@ describe("hosted DZDistro backups", () => {
       }
     });
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it("keeps both status cards and the legacy staging entry available", async () => {
     render(<DZDistroBackups />);
@@ -157,7 +188,7 @@ describe("hosted DZDistro backups", () => {
     ]);
   });
 
-  it("uses separate tenant and snapshot confirmation for selected records and rollback", async () => {
+  it("matches DZDistro's fixed v1 digests and refuses to reuse an approval on another preview", async () => {
     render(<DZDistroBackups />);
     await chooseSnapshot(snapshotId);
     fireEvent.change(await screen.findByLabelText("Tenant ID"), {
@@ -170,7 +201,7 @@ describe("hosted DZDistro backups", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Preview selected records" }),
     );
-    await screen.findByText(`RECOVER 42 ${snapshotId}`);
+    await screen.findByText(selectivePhrase);
     expect(calls("preview")[0]).toEqual({
       action: "preview",
       environment: "production",
@@ -188,23 +219,45 @@ describe("hosted DZDistro backups", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Preview tenant rollback" }),
     );
-    const phrase = `ROLL BACK 42 ${snapshotId}`;
-    await screen.findByText(phrase);
+    await screen.findByText(rollbackPhrase);
     const confirmation = screen.getByLabelText("Type the exact confirmation");
     fireEvent.change(confirmation, {
-      target: { value: `RECOVER 42 ${snapshotId}` },
+      target: { value: selectivePhrase },
     });
     const apply = screen.getByRole("button", { name: "Roll back this tenant" });
     expect(apply).toBeDisabled();
-    fireEvent.change(confirmation, { target: { value: phrase } });
+    fireEvent.change(confirmation, { target: { value: rollbackPhrase } });
     fireEvent.click(apply);
     await waitFor(() =>
       expect(calls("apply")).toEqual([
         {
           action: "apply",
           environment: "production",
-          previewId,
-          confirmation: phrase,
+          previewId: rollbackPreviewId,
+          confirmation: rollbackPhrase,
+        },
+      ]),
+    );
+  });
+
+  it("submits a v1 reversal bound to the reversal preview", async () => {
+    render(<DZDistroTenantRecovery environment="production" />);
+    fireEvent.change(await screen.findByLabelText("Operation ID to reverse"), {
+      target: { value: originalOperationId },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview reversal" }));
+    await screen.findByText(reversePhrase);
+    fireEvent.change(screen.getByLabelText("Type the exact confirmation"), {
+      target: { value: reversePhrase },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reverse operation" }));
+    await waitFor(() =>
+      expect(calls("reverse")).toEqual([
+        {
+          action: "reverse",
+          environment: "production",
+          previewId: reversePreviewId,
+          confirmation: reversePhrase,
         },
       ]),
     );

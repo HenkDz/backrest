@@ -40,6 +40,20 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error(
+      "Recovery verification requires a secure browser connection.",
+    );
+  }
+  const hash = new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", bytes),
+  );
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
 function validSelection(value: Record<string, unknown>) {
   return (
     typeof value.family === "string" &&
@@ -121,17 +135,7 @@ async function readVerifiedPayload(
     bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  if (!globalThis.crypto?.subtle) {
-    throw new Error(
-      "Recovery payload verification requires a secure browser connection.",
-    );
-  }
-  const hash = new Uint8Array(
-    await globalThis.crypto.subtle.digest("SHA-256", bytes),
-  );
-  const computed = Array.from(hash, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  const computed = await sha256Hex(bytes);
   signal.throwIfAborted();
   if (computed !== digest) {
     throw new Error("The recovery payload did not match its digest.");
