@@ -304,17 +304,8 @@ func (h *databaseRestoreHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 
 func runRecoverySSH(ctx context.Context, cfg DatabaseRestoreConfig, request recoveryRequest) (recoveryReply, error) {
 	var result recoveryReply
-	input, err := json.Marshal(request)
-	if err != nil {
-		return result, err
-	}
-	command := exec.CommandContext(ctx, "ssh", "-F", cfg.SSHConfig, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "IdentitiesOnly=yes", "-o", "RequestTTY=no", "-o", "ConnectTimeout=10", cfg.SSHAlias, "nhws-staging-recovery")
-	command.Stdin = bytes.NewReader(append(input, '\n'))
-	// The worker returns sanitized JSON on stdout, never raw PostgreSQL/SSH diagnostics.
-	output := &boundedRecoveryOutput{}
-	command.Stdout = output
-	err = command.Run()
-	if json.Unmarshal(output.Bytes(), &result) != nil {
+	output, err := executeRecoverySSH(ctx, cfg.SSHConfig, cfg.SSHAlias, "nhws-staging-recovery", request, 1<<20)
+	if json.Unmarshal(output, &result) != nil {
 		return result, errors.New("invalid worker response")
 	}
 	if err != nil && result.Error == "" {
@@ -323,11 +314,33 @@ func runRecoverySSH(ctx context.Context, cfg DatabaseRestoreConfig, request reco
 	return result, nil
 }
 
-type boundedRecoveryOutput struct{ bytes.Buffer }
+func executeRecoverySSH(ctx context.Context, sshConfig, sshAlias, action string, request any, limit int) ([]byte, error) {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	command := exec.CommandContext(ctx, "ssh", "-F", sshConfig, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "IdentitiesOnly=yes", "-o", "RequestTTY=no", "-o", "ConnectTimeout=10", sshAlias, action)
+	command.Stdin = bytes.NewReader(append(input, '\n'))
+	// The worker returns sanitized JSON on stdout, never raw PostgreSQL/SSH diagnostics.
+	output := &boundedRecoveryOutput{limit: limit}
+	command.Stdout = output
+	err = command.Run()
+	if output.overflow {
+		return nil, errors.New("worker response too large")
+	}
+	return output.buffer.Bytes(), err
+}
+
+type boundedRecoveryOutput struct {
+	buffer   bytes.Buffer
+	limit    int
+	overflow bool
+}
 
 func (output *boundedRecoveryOutput) Write(data []byte) (int, error) {
-	if output.Len()+len(data) > 1<<20 {
+	if output.buffer.Len()+len(data) > output.limit {
+		output.overflow = true
 		return 0, errors.New("worker response too large")
 	}
-	return output.Buffer.Write(data)
+	return output.buffer.Write(data)
 }

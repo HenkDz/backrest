@@ -39,6 +39,12 @@ jobs:
           docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$PWD/scripts:/tests:ro" --entrypoint python3 nhws-recovery-fixture:local \
             /tests/test_nhws_recovery_postgres.py nhws-recovery-test-ci
+      - name: Rehearse both repositories with the source database gone
+        run: |
+          docker pull postgres:18-alpine
+          docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/scripts:/tests:ro" --entrypoint python3 nhws-recovery-fixture:local \
+            -B /tests/test_nhws_postgres_recovery.py
 
   test-nix:
     runs-on: ubuntu-latest
@@ -95,7 +101,8 @@ jobs:
         run: cd webui && pnpm run check
 
   test-e2e-web:
-    runs-on: ubuntu-latest
+    # The locked Playwright release supports Chromium on 24.04.
+    runs-on: ubuntu-24.04
     env:
       # Not RCLONE_*: rclone reads RCLONE_VERSION as its --version flag.
       E2E_RCLONE_VERSION: v1.69.1

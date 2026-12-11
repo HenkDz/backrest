@@ -248,6 +248,7 @@ func newServer(
 	// Routing
 	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator)
 	rootMux.Handle("/api/database-restore", auth.RequireAuthentication(api.NewDatabaseRestoreHandler(orch), authenticator))
+	rootMux.Handle("/api/dzdistro-backups", auth.RequireAuthentication(api.NewDZDistroBackupsHandler(), authenticator))
 
 	var handler http.Handler = rootMux
 	if version == "unknown" { // dev build, enable CORS for local development

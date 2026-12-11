@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "stateDir": "/var/lib/nhweb-backups/postgres-recovery",
+  "repositories": {
+    "staging": {
+      "repository": "sftp:staging-storage:REPLACE_WITH_STAGING_REPOSITORY",
+      "repositoryId": "REPLACE_WITH_VERIFIED_STAGING_RESTIC_REPOSITORY_ID",
+      "host": "REPLACE_WITH_STAGING_SNAPSHOT_HOST",
+      "tag": "staging-postgres",
+      "passwordFile": "/etc/nhweb-backups/staging-password",
+      "sshConfig": "/etc/nhweb-backups/storage-ssh.conf",
+      "sshAlias": "staging-storage",
+      "postgresImage": "sha256:REPLACE_WITH_VERIFIED_POSTGRES_17_IMAGE_ID"
+    },
+    "production": {
+      "repository": "sftp:production-storage:prod-postgres",
+      "repositoryId": "REPLACE_WITH_VERIFIED_PRODUCTION_RESTIC_REPOSITORY_ID",
+      "host": "dzdistro-production",
+      "tag": "production-postgres",
+      "passwordFile": "/etc/nhweb-backups/production-password",
+      "sshConfig": "/etc/nhweb-backups/storage-ssh.conf",
+      "sshAlias": "production-storage",
+      "postgresImage": "sha256:REPLACE_WITH_VERIFIED_POSTGRES_18_IMAGE_ID"
+    }
+  }
+}

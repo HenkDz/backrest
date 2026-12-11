@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "operators": ["REPLACE_WITH_AUTHORIZED_BACKREST_OPERATOR"],
+  "status": {
+    "sshConfig": "/config/dzdistro-backup-ssh.conf",
+    "sshAlias": "dzdistro-status"
+  },
+  "recovery": {
+    "sshConfig": "/config/dzdistro-backup-ssh.conf",
+    "sshAlias": "dzdistro-independent-recovery"
+  },
+  "tenant": {},
+  "tenantRecoverySince": {}
+}
