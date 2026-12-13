@@ -10,6 +10,8 @@
   "features": {"containerd-snapshotter": false},
   "storage-driver": "overlay2",
   "bridge": "nhwebrec0",
+  "userland-proxy": false,
+  "ip": "127.0.0.1",
   "iptables": false,
   "ip6tables": false,
   "ip-forward": false,

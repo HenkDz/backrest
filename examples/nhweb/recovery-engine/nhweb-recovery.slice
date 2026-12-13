@@ -1,0 +1,13 @@
+[Unit]
+Description=Resource limit for DZDistro recovery
+
+[Slice]
+CPUQuota=100%
+CPUWeight=10
+MemoryHigh=2560M
+MemoryMax=2816M
+MemorySwapMax=0
+IOWeight=10
+IOReadBandwidthMax=/dev/sda 20M
+IOWriteBandwidthMax=/dev/sda 10M
+TasksMax=384

@@ -7,8 +7,8 @@ Type=notify
 Slice=nhweb-recovery.slice
 RuntimeDirectory=nhweb-recovery-engine
 RuntimeDirectoryMode=0700
-# The engine gets its own bridge. With "bridge": "none" dockerd deletes the
-# host's docker0 at every start and breaks the shared engine's containers.
+# The engine gets its own bridge and the helper blocks all traffic on it.
+# With the bridge disabled, dockerd deletes the host's docker0 at every start.
 ExecStartPre=/usr/local/libexec/nhweb-backups/recovery-engine-bridge up
 ExecStart=/usr/bin/dockerd --config-file=/etc/nhweb-backups/isolated-docker.json
 ExecStartPost=/usr/local/libexec/nhweb-backups/recovery-engine-bridge check
