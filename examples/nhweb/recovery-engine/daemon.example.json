@@ -1,0 +1,18 @@
+{
+  "hosts": ["unix:///run/nhweb-recovery-engine/docker.sock"],
+  "group": "root",
+  "data-root": "/var/lib/nhweb-recovery/docker",
+  "exec-root": "/run/nhweb-recovery-engine/exec",
+  "pidfile": "/run/nhweb-recovery-engine/docker.pid",
+  "cgroup-parent": "nhweb-recovery.slice",
+  "containerd-namespace": "nhweb-recovery",
+  "containerd-plugins-namespace": "nhweb-recovery-plugins",
+  "features": {"containerd-snapshotter": false},
+  "storage-driver": "overlay2",
+  "bridge": "nhwebrec0",
+  "iptables": false,
+  "ip6tables": false,
+  "ip-forward": false,
+  "ip-masq": false,
+  "log-driver": "none"
+}
