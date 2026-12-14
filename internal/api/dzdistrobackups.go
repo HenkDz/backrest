@@ -58,6 +58,7 @@ type dzdistroBackupsConfig struct {
 type dzdistroBackupsHandler struct {
 	configPath string
 	run        func(context.Context, string, string, string, any, int) ([]byte, error)
+	searches   dzdistroSearchLimiter
 }
 
 func NewDZDistroBackupsHandler() http.Handler {
@@ -124,6 +125,7 @@ type dzdistroAction struct {
 	Confirmation string              `json:"confirmation,omitempty"`
 	Record       *dzdistroSelection  `json:"record,omitempty"`
 	Cursor       *string             `json:"cursor,omitempty"`
+	Query        string              `json:"query,omitempty"`
 }
 
 type dzdistroWorkerAction struct {
@@ -144,9 +146,15 @@ func (action dzdistroAction) valid(version int) bool {
 		return false
 	}
 	if action.Action == "read-original" || action.Action == "read-plan" {
-		return version == 2 && action.validPageRequest()
+		return version == 2 && action.Query == "" && action.validPageRequest()
 	}
 	if action.Record != nil || action.Cursor != nil {
+		return false
+	}
+	if action.Action == "find-tenants" {
+		return action.validSearch(version)
+	}
+	if action.Query != "" {
 		return false
 	}
 	switch action.Action {
@@ -318,20 +326,23 @@ type dzdistroSnapshot struct {
 
 type dzdistroWorkerReply struct {
 	dzdistroPage
-	Version          int                 `json:"version"`
-	Environment      string              `json:"environment"`
-	OK               *bool               `json:"ok"`
-	Code             string              `json:"code,omitempty"`
-	PreviewEnabled   *bool               `json:"previewEnabled,omitempty"`
-	ApplyEnabled     *bool               `json:"applyEnabled,omitempty"`
-	ReverseEnabled   *bool               `json:"reverseEnabled,omitempty"`
-	Families         *[]string           `json:"families,omitempty"`
-	OriginalEnabled  *bool               `json:"originalEnabled,omitempty"`
-	RecreateFamilies *[]string           `json:"recreateFamilies,omitempty"`
-	Snapshots        *[]dzdistroSnapshot `json:"snapshots,omitempty"`
-	Rehearsal        *dzdistroRehearsal  `json:"rehearsal,omitempty"`
-	Preview          *dzdistroPreview    `json:"preview,omitempty"`
-	Operation        *dzdistroOperation  `json:"operation,omitempty"`
+	Version          int                    `json:"version"`
+	Environment      string                 `json:"environment"`
+	OK               *bool                  `json:"ok"`
+	Code             string                 `json:"code,omitempty"`
+	PreviewEnabled   *bool                  `json:"previewEnabled,omitempty"`
+	ApplyEnabled     *bool                  `json:"applyEnabled,omitempty"`
+	ReverseEnabled   *bool                  `json:"reverseEnabled,omitempty"`
+	Families         *[]string              `json:"families,omitempty"`
+	OriginalEnabled  *bool                  `json:"originalEnabled,omitempty"`
+	RecreateFamilies *[]string              `json:"recreateFamilies,omitempty"`
+	Snapshots        *[]dzdistroSnapshot    `json:"snapshots,omitempty"`
+	Rehearsal        *dzdistroRehearsal     `json:"rehearsal,omitempty"`
+	Preview          *dzdistroPreview       `json:"preview,omitempty"`
+	Operation        *dzdistroOperation     `json:"operation,omitempty"`
+	SearchEnabled    *bool                  `json:"tenantSearchEnabled,omitempty"`
+	Tenants          *[]dzdistroTenantMatch `json:"tenants,omitempty"`
+	Truncated        *bool                  `json:"truncated,omitempty"`
 }
 
 func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool {
@@ -345,6 +356,12 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool 
 		return version == 2 && reply.dzdistroPage.valid()
 	}
 	if reply.dzdistroPage.present() {
+		return false
+	}
+	if action.Action == "find-tenants" {
+		return version == 2 && reply.SearchEnabled == nil && reply.validSearch()
+	}
+	if reply.Tenants != nil || reply.Truncated != nil || reply.SearchEnabled != nil && (action.Action != "capabilities" || version != 2) {
 		return false
 	}
 	switch action.Action {
@@ -502,6 +519,10 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	if action.Action == "preview" && !h.tenantSnapshotEligible(r.Context(), cfg, action, user.GetName()) {
 		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_unverified"})
+		return
+	}
+	if action.Action == "find-tenants" && !h.searches.allow(user.GetName(), time.Now()) {
+		recoveryJSON(w, http.StatusTooManyRequests, map[string]string{"code": "search_rate_limited"})
 		return
 	}
 	timeout := 35 * time.Second

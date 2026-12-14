@@ -39,6 +39,14 @@ export type Capabilities = {
   families: Family[];
   originalEnabled?: boolean;
   recreateFamilies?: Family[];
+  tenantSearchEnabled?: boolean;
+};
+export type TenantMatch = {
+  tenantId: string;
+  name: string;
+  slug: string;
+  email: string | null;
+  phone: string | null;
 };
 export type RecoveryEffect =
   "recover" | "compensate" | "supersede" | "preserve" | "recreate";
@@ -130,6 +138,10 @@ const errors: Record<string, string> = {
   already_recreated: "This original already has a linked replacement.",
   batch_replacement_unqualified:
     "Preview this record on its own to check whether it can be recreated.",
+  search_rate_limited:
+    "Too many searches in a short time. Wait a minute, then search again.",
+  bridge_unavailable:
+    "The DZDistro recovery bridge did not answer. Try again in a moment.",
 };
 
 export function refusal(code: string) {
@@ -162,6 +174,16 @@ export async function request<T>(
     ) {
       throw new Error(
         "The recovery pages could not be continued. Start the read again.",
+      );
+    }
+    if (data?.action === "find-tenants" && result.code === "disabled") {
+      throw new Error(
+        "Company search is not switched on for this environment. Enter the numeric tenant ID instead.",
+      );
+    }
+    if (data?.action === "preview" && result.code === "snapshot_unavailable") {
+      throw new Error(
+        "DZDistro has not admitted this snapshot for tenant recovery. Select the admitted snapshot, or ask for this one to be admitted.",
       );
     }
     if (
