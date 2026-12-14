@@ -1,0 +1,21 @@
+Port 22230
+AddressFamily inet
+ListenAddress PANEL_NETWORK_GATEWAY
+HostKey /etc/nhweb-backup-staging-preview-relay/host-key
+AuthorizedKeysFile /etc/nhweb-backup-staging-preview-relay/authorized_keys
+PidFile /run/nhweb-backup-staging-preview-relay/sshd.pid
+PermitRootLogin forced-commands-only
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes
+StrictModes yes
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+AllowUsers root@PANEL_NETWORK_SUBNET
+LoginGraceTime 8
+MaxSessions 1
+MaxStartups 3:50:6
+ForceCommand /usr/bin/timeout -k 6s 100s /etc/nhweb-backup-staging-preview-relay/preview-relay

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 0 ] || exit 1
+case "${SSH_ORIGINAL_COMMAND-}" in
+  nhws-postgres-recovery) exec /usr/bin/sudo -n -- /usr/local/libexec/nhweb-backups/run-recovery ;;
+  nhws-staging-preview-session) exec /usr/bin/sudo -n -- /usr/local/libexec/nhweb-backups/staging-preview-lease ;;
+  *) exit 1 ;;
+esac
