@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+base=/etc/nhweb-backups/staging-candidate17
+workspace=/var/lib/nhweb-recovery/staging-candidate17
+sock=unix:///run/nhweb-recovery-engine/docker.sock
+docker=(/usr/bin/docker -H "$sock")
+engine=nhweb-recovery-engine.service
+name=nhweb-staging-candidate17-postgres
+idle() {
+    ! pgrep -x Runner.Worker >/dev/null &&
+        ! pgrep -x buildkitd >/dev/null &&
+        ! pgrep -x buildctl >/dev/null &&
+        ! pgrep -x docker-buildx >/dev/null &&
+        shared_containers="$(timeout 3 /usr/bin/docker -H unix:///var/run/docker.sock ps -q)" &&
+        test -z "$shared_containers" &&
+        test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge 4194304 &&
+        test "$(df -B1 --output=avail /var/lib | tail -1)" -ge 10737418240
+}
+exec 9>/run/lock/nhweb-recovery.lock
+flock -n 9
+idle
+mountpoint -q /var/lib/nhweb-recovery
+test "$(tailscale ip -4)" = RECOVERY_HOST_TAILNET_IP
+clean() {
+    "${docker[@]}" rm -f "$name" >/dev/null 2>&1 || true
+    systemctl stop "$engine"
+}
+trap clean EXIT
+trap 'exit 0' TERM HUP INT
+systemctl start "$engine"
+idle
+"${docker[@]}" run --detach --rm --pull=never --name "$name" \
+    --network host --read-only --security-opt no-new-privileges --log-driver none \
+    --memory 2g --cpus 1 --pids-limit 128 \
+    --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+    --tmpfs /var/run/postgresql:rw,nosuid,nodev,size=16m \
+    --tmpfs /candidate-tls:rw,nosuid,nodev,size=16m \
+    --mount "type=bind,src=$workspace/pg,dst=/var/lib/postgresql/data" \
+    --mount "type=bind,src=$base,dst=/candidate-secret,readonly" \
+    -e PGDATA=/var/lib/postgresql/data/pgdata \
+    -e POSTGRES_USER=dzdistro_candidate_admin -e POSTGRES_DB=postgres \
+    -e POSTGRES_PASSWORD_FILE=/candidate-secret/admin.password \
+    --entrypoint /bin/sh \
+    sha256:93aa428db0aeeb71d24dcad1491bef6e1396a4255697e4bfc4c725bfeb981b74 \
+    /candidate-secret/start-postgres.sh >/dev/null
+while "${docker[@]}" container inspect "$name" >/dev/null 2>&1; do
+    idle || { printf 'Candidate stopped for a build or host resource pressure\n'; exit 0; }
+    sleep 2
+done
+exit 1

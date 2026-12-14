@@ -1,0 +1,11 @@
+table inet nhweb_recovery_path {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "tailscale0" ip saddr STAGING_BRIDGE_TAILNET_IP ip daddr RECOVERY_HOST_TAILNET_IP tcp dport 25432 counter accept comment "nhweb-staging-candidate-allow"
+        ip daddr RECOVERY_HOST_TAILNET_IP tcp dport 25432 counter drop comment "nhweb-staging-candidate-drop"
+        iifname "tailscale0" ip saddr PANEL_TAILNET_IP ip daddr RECOVERY_HOST_TAILNET_IP tcp dport 22229 counter accept
+        tcp dport 22229 counter drop
+        iifname "tailscale0" ct state established,related accept
+        iifname "tailscale0" counter drop
+    }
+}

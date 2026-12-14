@@ -1,0 +1,13 @@
+[Unit]
+Description=On-demand staging candidate PostgreSQL 17
+RequiresMountsFor=/var/lib/nhweb-recovery
+Requires=tailscaled.service nhweb-recovery-firewall.service
+After=tailscaled.service nhweb-recovery-firewall.service
+
+[Service]
+Type=simple
+Slice=nhweb-recovery.slice
+ExecStart=/usr/local/libexec/nhweb-backups/staging-candidate17-supervisor
+RuntimeMaxSec=690
+TimeoutStopSec=35
+KillMode=mixed
