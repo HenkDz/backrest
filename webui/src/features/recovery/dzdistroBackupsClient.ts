@@ -29,6 +29,7 @@ export type Summary = {
   environments: Record<Environment, BackupStatus>;
   recoveryConfigured: boolean;
   tenantConfigured: Environment[];
+  tenantAdmissionListed?: Environment[];
 };
 export type Snapshot = { id: string; time: string; tenantEligible?: boolean };
 export type Capabilities = {
@@ -117,6 +118,8 @@ const errors: Record<string, string> = {
     "The snapshot schema is incompatible. Tenant recovery requires the tenant identity migration.",
   tenant_snapshot_boundary_unset:
     "Tenant recovery needs a verified first snapshot after the tenant identity migration.",
+  tenant_snapshot_not_admitted:
+    "DZDistro has not admitted this backup for previews. Choose one of the listed backups.",
   tenant_snapshot_unverified:
     "The recovery host could not verify that this snapshot is eligible for tenant recovery.",
   tenant_identity_mismatch:

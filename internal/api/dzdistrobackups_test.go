@@ -147,3 +147,124 @@ func TestDZDistroBackupsPreservesEmptyCapabilities(t *testing.T) {
 		t.Fatalf("empty capability response was lost: %s", resp.Body)
 	}
 }
+
+func dzdistroWriteConfig(t *testing.T, h *dzdistroBackupsHandler, cfg dzdistroBackupsConfig) {
+	t.Helper()
+	data, _ := json.Marshal(cfg)
+	if err := os.WriteFile(h.configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDZDistroBackupsListsOnlyAdmittedSnapshotsForPreview(t *testing.T) {
+	h, cfg := dzdistroFixture(t)
+	other := strings.Repeat("c", 64)
+	cfg.TenantAdmitted = map[string][]string{"production": {testRecoverySnapshot}}
+	dzdistroWriteConfig(t, h, cfg)
+	h.run = func(_ context.Context, _, alias, _ string, _ any, _ int) ([]byte, error) {
+		if alias != "recovery-host" {
+			t.Fatalf("snapshot list contacted %s", alias)
+		}
+		return []byte(`{"version":1,"environment":"production","ok":true,"snapshots":[` +
+			`{"id":"` + testRecoverySnapshot + `","time":"2026-12-12T01:00:00Z"},` +
+			`{"id":"` + other + `","time":"2026-12-13T01:00:00Z"},` +
+			`{"id":"` + strings.Repeat("d", 64) + `","time":"2026-12-09T01:00:00Z"}]}`), nil
+	}
+	resp := recoveryHTTP(h, http.MethodPost, `{"action":"snapshots","environment":"production"}`, true)
+	var reply struct {
+		Snapshots []dzdistroSnapshot `json:"snapshots"`
+	}
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &reply) != nil || len(reply.Snapshots) != 3 {
+		t.Fatalf("snapshot list failed: %s", resp.Body)
+	}
+	for _, snapshot := range reply.Snapshots {
+		if snapshot.TenantEligible != (snapshot.ID == testRecoverySnapshot) {
+			t.Fatalf("eligibility ignores admission: %+v", snapshot)
+		}
+	}
+
+	h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
+		t.Fatal("a preview of an unadmitted snapshot reached a worker")
+		return nil, nil
+	}
+	body := `{"action":"preview","environment":"production","mode":"rollback","tenantId":"42","snapshotId":"` + other + `"}`
+	if resp := recoveryHTTP(h, http.MethodPost, body, true); resp.Code != 409 ||
+		!strings.Contains(resp.Body.String(), "tenant_snapshot_not_admitted") {
+		t.Fatalf("unadmitted snapshot was not refused: %d %s", resp.Code, resp.Body)
+	}
+
+	h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
+		return nil, errors.New("test: status host offline")
+	}
+	var summary dzdistroSummary
+	if resp := recoveryHTTP(h, http.MethodGet, "", true); json.Unmarshal(resp.Body.Bytes(), &summary) != nil ||
+		len(summary.Admitted) != 1 || summary.Admitted[0] != "production" {
+		t.Fatalf("summary does not report the admitted list: %s", resp.Body)
+	}
+}
+
+func TestDZDistroBackupsWithoutAdmittedListKeepsBoundary(t *testing.T) {
+	h, _ := dzdistroFixture(t)
+	h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
+		return []byte(`{"version":1,"environment":"production","ok":true,"snapshots":[` +
+			`{"id":"` + testRecoverySnapshot + `","time":"2026-12-12T01:00:00Z"}]}`), nil
+	}
+	resp := recoveryHTTP(h, http.MethodPost, `{"action":"snapshots","environment":"production"}`, true)
+	if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"tenantEligible":true`) {
+		t.Fatalf("boundary-only eligibility changed: %s", resp.Body)
+	}
+	h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
+		return nil, errors.New("test: status host offline")
+	}
+	if resp := recoveryHTTP(h, http.MethodGet, "", true); strings.Contains(resp.Body.String(), "tenantAdmissionListed") {
+		t.Fatalf("summary reports an admitted list that is not configured: %s", resp.Body)
+	}
+}
+
+func TestDZDistroBackupsRejectsInvalidAdmittedSnapshots(t *testing.T) {
+	for name, admitted := range map[string]map[string][]string{
+		"no boundary": {"staging": {testRecoverySnapshot}},
+		"empty":       {"production": {}},
+		"short id":    {"production": {"abc"}},
+		"duplicate":   {"production": {testRecoverySnapshot, testRecoverySnapshot}},
+		"too many": {"production": func() []string {
+			ids := make([]string, dzdistroAdmittedLimit+1)
+			for i := range ids {
+				ids[i] = strings.Repeat(string(rune('a'+i%6)), 63) + string(rune('0'+i%10))
+			}
+			return ids
+		}()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, cfg := dzdistroFixture(t)
+			cfg.TenantAdmitted = admitted
+			dzdistroWriteConfig(t, h, cfg)
+			if _, err := readDZDistroBackupsConfig(h.configPath); err == nil {
+				t.Fatal("invalid admitted snapshots were accepted")
+			}
+		})
+	}
+}
+
+func TestDZDistroBackupsForwardsAdmittedSnapshotPreview(t *testing.T) {
+	h, cfg := dzdistroFixture(t)
+	cfg.TenantAdmitted = map[string][]string{"production": {strings.Repeat("e", 64), testRecoverySnapshot}}
+	dzdistroWriteConfig(t, h, cfg)
+	var aliases []string
+	h.run = func(_ context.Context, _, alias, _ string, input any, _ int) ([]byte, error) {
+		aliases = append(aliases, alias)
+		if input.(dzdistroWorkerAction).Action == "snapshots" {
+			return []byte(`{"version":1,"environment":"production","ok":true,"snapshots":[{"id":"` +
+				testRecoverySnapshot + `","time":"2026-12-12T01:00:00Z"}]}`), nil
+		}
+		return []byte(`{"version":1,"environment":"production","ok":true,"preview":{"id":"` +
+			strings.Repeat("b", 32) + `","mode":"selective","tenantId":"42","snapshotId":"` +
+			testRecoverySnapshot + `","expiresAt":"2026-12-12T10:00:00Z","ready":false,"blockers":["dependency_uncovered"],"changes":[]}}`), nil
+	}
+	body := `{"action":"preview","environment":"production","mode":"selective","tenantId":"42","snapshotId":"` +
+		testRecoverySnapshot + `","selection":[{"family":"customers","id":"39"}]}`
+	resp := recoveryHTTP(h, http.MethodPost, body, true)
+	if resp.Code != 200 || strings.Join(aliases, ",") != "recovery-host,production-bridge" {
+		t.Fatalf("admitted snapshot preview did not reach the lookup and bridge: %d %v %s", resp.Code, aliases, resp.Body)
+	}
+}

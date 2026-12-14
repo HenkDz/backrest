@@ -319,8 +319,8 @@ export function DZDistroTenantRecovery({
       {snapshot && !snapshot.tenantEligible && (
         <Text color="fg.muted">
           Tenant recovery requires a snapshot taken after the tenant identity
-          migration and verified for this environment. This snapshot remains
-          available for PostgreSQL rehearsal
+          migration, verified for this environment and admitted by DZDistro for
+          previews. This snapshot remains available for PostgreSQL rehearsal
           {capability?.originalEnabled && " and original record export"}.
         </Text>
       )}

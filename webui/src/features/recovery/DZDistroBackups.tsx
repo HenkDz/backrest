@@ -236,6 +236,14 @@ function RecoveryWorkspace({
   const [lookup, setLookup] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  // Only backups DZDistro admitted for previews are offered when the panel
+  // configuration lists them. Others stay reachable by full ID for rehearsal.
+  const admittedOnly =
+    summary.tenantAdmissionListed?.includes(environment) ?? false;
+  const listed = admittedOnly
+    ? snapshots.filter((item) => item.tenantEligible)
+    : snapshots;
 
   async function load(id?: string) {
     setError("");
@@ -254,6 +262,7 @@ function RecoveryWorkspace({
         setSelected(result.snapshots[0]);
       } else {
         setSnapshots(result.snapshots);
+        setLoaded(true);
         setSelected(
           (current) =>
             current &&
@@ -284,20 +293,18 @@ function RecoveryWorkspace({
                     value={selected?.id ?? ""}
                     onChange={(event) => {
                       setSelected(
-                        snapshots.find(
-                          (item) => item.id === event.target.value,
-                        ),
+                        listed.find((item) => item.id === event.target.value),
                       );
                     }}
                   >
                     <option value="">Select a snapshot</option>
                     {selected &&
-                      !snapshots.some((item) => item.id === selected.id) && (
+                      !listed.some((item) => item.id === selected.id) && (
                         <option value={selected.id}>
                           {at(selected.time)} · {selected.id.slice(0, 12)}
                         </option>
                       )}
-                    {snapshots.map((item) => (
+                    {listed.map((item) => (
                       <option key={item.id} value={item.id}>
                         {at(item.time)} · {item.id.slice(0, 12)}
                       </option>
@@ -314,6 +321,17 @@ function RecoveryWorkspace({
                 Load recent backups
               </Button>
             </Flex>
+            {admittedOnly && loaded && snapshots.length > 0 && (
+              <Text fontSize="sm" color="fg.muted">
+                {listed.length
+                  ? `Showing ${listed.length} of ${snapshots.length} recent backups: ${listed.length === 1 ? "the one" : "those"} admitted for previews.`
+                  : `None of the ${snapshots.length} recent backups is admitted for previews.`}{" "}
+                Each preview runs against a candidate database built and checked
+                from one backup, so the panel does not offer previews of the
+                others. To rehearse one of them, enter its full snapshot ID
+                below.
+              </Text>
+            )}
             <Flex gap={2} wrap="wrap" align="end">
               <Field.Root minW="12rem" flex="1">
                 <Field.Label>Find a snapshot by full ID</Field.Label>

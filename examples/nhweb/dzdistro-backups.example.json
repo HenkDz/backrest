@@ -10,5 +10,6 @@
     "sshAlias": "dzdistro-independent-recovery"
   },
   "tenant": {},
-  "tenantRecoverySince": {}
+  "tenantRecoverySince": {},
+  "tenantRecoverySnapshots": {}
 }

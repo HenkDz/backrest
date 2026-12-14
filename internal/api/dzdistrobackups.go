@@ -53,7 +53,13 @@ type dzdistroBackupsConfig struct {
 	Recovery    *dzdistroTarget                 `json:"recovery"`
 	Tenant      map[string]dzdistroTenantTarget `json:"tenant"`
 	TenantSince map[string]string               `json:"tenantRecoverySince"`
+	// Snapshots DZDistro has admitted for previews. Without an entry, every
+	// snapshot from tenantRecoverySince on is offered.
+	TenantAdmitted map[string][]string `json:"tenantRecoverySnapshots"`
 }
+
+// dzdistroAdmittedLimit bounds the admitted list; each entry is a rebuilt candidate.
+const dzdistroAdmittedLimit = 16
 
 type dzdistroBackupsHandler struct {
 	configPath string
@@ -103,6 +109,16 @@ func readDZDistroBackupsConfig(path string) (dzdistroBackupsConfig, error) {
 	for environment, since := range cfg.TenantSince {
 		if _, ok := cfg.Tenant[environment]; !ok || cfg.Recovery == nil || !dzdistroValidTime(since) {
 			return cfg, errors.New("Invalid tenant recovery snapshot boundary.")
+		}
+	}
+	for environment, admitted := range cfg.TenantAdmitted {
+		if cfg.TenantSince[environment] == "" || len(admitted) == 0 || len(admitted) > dzdistroAdmittedLimit {
+			return cfg, errors.New("Invalid admitted tenant recovery snapshots.")
+		}
+		for i, id := range admitted {
+			if !recoverySnapshotID.MatchString(id) || slices.Contains(admitted[:i], id) {
+				return cfg, errors.New("Invalid admitted tenant recovery snapshots.")
+			}
 		}
 	}
 	return cfg, nil
@@ -227,6 +243,7 @@ type dzdistroSummary struct {
 	Environments map[string]dzdistroEnvironmentStatus `json:"environments"`
 	Recovery     bool                                 `json:"recoveryConfigured"`
 	Tenant       []string                             `json:"tenantConfigured"`
+	Admitted     []string                             `json:"tenantAdmissionListed,omitempty"`
 }
 
 func dzdistroValidTime(value string) bool {
@@ -272,6 +289,9 @@ func (h *dzdistroBackupsHandler) summary(w http.ResponseWriter, r *http.Request,
 	for _, environment := range dzdistroEnvironments {
 		if _, ok := cfg.Tenant[environment]; ok {
 			summary.Tenant = append(summary.Tenant, environment)
+		}
+		if _, ok := cfg.TenantAdmitted[environment]; ok {
+			summary.Admitted = append(summary.Admitted, environment)
 		}
 		status, ok := remote.Environments[environment]
 		if summary.ReadAt == "" || !ok || !status.valid() {
@@ -446,8 +466,19 @@ func (h *dzdistroBackupsHandler) tenantSnapshotEligible(ctx context.Context, cfg
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	reply, verified := h.worker(ctx, *cfg.Recovery, "nhws-postgres-recovery", lookup)
-	return verified && *reply.OK && len(*reply.Snapshots) == 1 &&
-		dzdistroSnapshotEligible((*reply.Snapshots)[0], cfg.TenantSince[action.Environment])
+	return verified && *reply.OK && len(*reply.Snapshots) == 1 && (*reply.Snapshots)[0].ID == action.SnapshotID &&
+		cfg.tenantEligible(action.Environment, (*reply.Snapshots)[0])
+}
+
+// admitted reports whether previews may use this snapshot. Without an admitted
+// list for the environment, the boundary alone decides.
+func (cfg dzdistroBackupsConfig) admitted(environment, id string) bool {
+	list, ok := cfg.TenantAdmitted[environment]
+	return !ok || slices.Contains(list, id)
+}
+
+func (cfg dzdistroBackupsConfig) tenantEligible(environment string, snapshot dzdistroSnapshot) bool {
+	return dzdistroSnapshotEligible(snapshot, cfg.TenantSince[environment]) && cfg.admitted(environment, snapshot.ID)
 }
 
 func dzdistroSnapshotEligible(snapshot dzdistroSnapshot, since string) bool {
@@ -517,6 +548,10 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_boundary_unset"})
 		return
 	}
+	if action.Action == "preview" && !cfg.admitted(action.Environment, action.SnapshotID) {
+		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_not_admitted"})
+		return
+	}
 	if action.Action == "preview" && !h.tenantSnapshotEligible(r.Context(), cfg, action, user.GetName()) {
 		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_unverified"})
 		return
@@ -567,7 +602,7 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	if action.Action == "snapshots" {
 		for i := range *reply.Snapshots {
 			item := &(*reply.Snapshots)[i]
-			item.TenantEligible = dzdistroSnapshotEligible(*item, cfg.TenantSince[action.Environment])
+			item.TenantEligible = cfg.tenantEligible(action.Environment, *item)
 		}
 	}
 	recoveryJSON(w, http.StatusOK, reply)

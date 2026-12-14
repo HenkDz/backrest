@@ -63,7 +63,7 @@ Adding `find-tenants` to the relay allows it only. Search becomes available when
 
 ## Admitting a newer snapshot
 
-`SNAPSHOT` in the relay and the snapshot pin in the staging bridge launcher name the one snapshot that previews may use. The candidate on the recovery host is built from that snapshot. To admit a newer one, rebuild the candidate from it and check its cluster identity, then change both pins together. The panel offers every snapshot newer than `tenantRecoverySince`, and a preview of any other snapshot returns `snapshot_unavailable`.
+`SNAPSHOT` in the relay and the snapshot pin in the staging bridge launcher name the one snapshot that previews may use. The candidate on the recovery host is built from that snapshot. To admit a newer one, rebuild the candidate from it and check its cluster identity, then change both pins together, and set `tenantRecoverySnapshots.staging` in the panel's `config.json` to the same ID. The panel lists only the snapshots in that list and refuses previews of others with `tenant_snapshot_not_admitted`. Without the list it offers every snapshot newer than `tenantRecoverySince`, and the relay answers a preview of any other snapshot with `snapshot_unavailable`.
 
 ## Rollback
 
