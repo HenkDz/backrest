@@ -6,8 +6,12 @@ The hosted panel previews a staging tenant recovery against a PostgreSQL 17 cand
 
 1. The panel container connects to the relay on its own host, `PANEL_NETWORK_GATEWAY:22230`, with the key `staging-on-demand-key` and sends one bridge v2 request on stdin.
 2. The relay accepts only staging requests from an operator listed in `PANEL_STATUS_DIR/config.json`, and only the actions `capabilities`, `read-plan`, `find-tenants` and `preview`. Everything else is `disabled`. A preview must name the admitted snapshot in `SNAPSHOT`.
-3. For `preview` only, the relay first opens a lease on the recovery host (`nhws-staging-preview-session`). The lease starts `nhweb-staging-candidate17.service`, waits until the candidate answers with its expected cluster identity, prints `READY`, and stops the candidate when the relay closes the session, after 650 seconds, or when the unit ends. It refuses with `BUSY` while a CI runner job or BuildKit process runs, or while the candidate is already active.
-4. The relay forwards the request unchanged to the staging bridge launcher and returns its reply. It checks the reply's envelope, and for `capabilities` that original export, apply and reversal are off.
+3. For `preview` only, the relay first opens a lease on the recovery host (`nhws-staging-preview-session`). The lease starts `nhweb-staging-candidate17.service`, waits until the candidate answers with its expected cluster identity, prints `READY`, and stops the candidate when the relay closes the session, when a build starts, when the unit ends, or after 150 seconds at most. It answers `BUSY` while a CI runner job or BuildKit process runs, while the candidate is already active, or when the candidate supervisor refuses the start, and `UNHEALTHY` when the candidate does not reach PostgreSQL 17 with its expected cluster identity in time. Once it has asked systemd to start the candidate it always stops it and clears a failed state, whatever ends the session. The relay reports these as `rehearsal_busy` and `rehearsal_failed`.
+4. The relay forwards the validated request, re-encoded as compact UTF-8 JSON, to the staging bridge launcher, and returns its reply. It checks the reply's envelope, and for `capabilities` that original export, apply and reversal are off. For a preview the reply is written before the lease is released.
+
+The relay refuses JSON that is not UTF-8, starts with a byte order mark, repeats a key, uses `NaN` or `Infinity`, holds a lone surrogate, nests too deeply or exceeds 64 KiB. Any action it does not know is `disabled`; a known action with other fields or values is `invalid_request`; another environment, actor or SSH command is `forbidden`.
+
+sshd stops the relay after 100 seconds. The relay keeps its own budget inside that: 8 seconds to read the request, up to 62 for the lease to answer, and the bridge call within 86 seconds of the start, so the reply and the lease release fit. A bridge that does not answer in time is `bridge_unavailable`.
 
 `find-tenants` and `read-plan` never start the candidate. `find-tenants` reads the live staging tenant directory through the bridge.
 
@@ -16,15 +20,15 @@ The hosted panel previews a staging tenant recovery against a PostgreSQL 17 cand
 | File | Host | Installed as |
 | --- | --- | --- |
 | `ssh-recovery` | recovery host | `/usr/local/libexec/nhweb-backups/ssh-recovery` (0755), the forced command of the `nhweb-recovery` key |
-| `staging-preview-lease` | recovery host | `/usr/local/libexec/nhweb-backups/staging-preview-lease` (0700) |
+| `staging-preview-lease` | recovery host | `/usr/local/libexec/nhweb-backups/staging-preview-lease` (0700, owned by root, in a root-owned directory that no other user can write) |
 | `nhweb-staging-preview.sudoers` | recovery host | `/etc/sudoers.d/nhweb-staging-preview` (0440) |
-| `preview-relay` | panel host | `/etc/nhweb-backup-staging-preview-relay/preview-relay` (0700) |
+| `preview-relay` | panel host | `/etc/nhweb-backup-staging-preview-relay/preview-relay` (0700, owned by root) |
 | `sshd_config` | panel host | `/etc/nhweb-backup-staging-preview-relay/sshd_config` (0600) |
 | `authorized_keys.example` | panel host | `/etc/nhweb-backup-staging-preview-relay/authorized_keys` (0600) |
 | `nhweb-backup-staging-preview-relay.service` | panel host | `/etc/systemd/system/` |
 | `staging-on-demand-ssh.conf` | panel host | `PANEL_STATUS_DIR/staging-on-demand-ssh.conf` |
 
-The relay also reads from `PANEL_STATUS_DIR` the keys and known hosts it uses for the recovery host (`rehearsal-key`, `rehearsal-known-hosts`) and the staging bridge (`staging-preview-key`, `staging-preview-known-hosts`). The panel's own key pair is `staging-on-demand-key`, and the relay's host key is pinned in `staging-on-demand-known-hosts`. Generate each key on its host; none is in this repository.
+The relay reads the keys and known hosts it uses for the recovery host (`rehearsal-key`, `rehearsal-known-hosts`) and the staging bridge (`staging-preview-key`, `staging-preview-known-hosts`) from `/etc/nhweb-backup-staging-preview-relay/upstream` (0700, files 0600). They must not be in `PANEL_STATUS_DIR`: the panel container can read that directory, and with those keys it could reach the recovery host and the bridge without the relay's allowlist and snapshot pin. From `PANEL_STATUS_DIR` the relay reads only `config.json`, for the operator list. The panel's own key pair is `staging-on-demand-key`, and the relay's host key is pinned in `staging-on-demand-known-hosts`. Generate each key on its host; none is in this repository.
 
 ## Install
 
@@ -37,7 +41,7 @@ install -m 700 /usr/local/libexec/nhweb-backups/ssh-recovery /usr/local/libexec/
 install -m 755 ssh-recovery /usr/local/libexec/nhweb-backups/ssh-recovery
 ```
 
-The recovery SSH service needs no restart.
+Install each file under a temporary name in the same directory and rename it into place, so a running session never sees a partial file; running the steps twice leaves the same result. The `nhweb-recovery` entry in the recovery host's `authorized_keys` forces `ssh-recovery` and allows only the relay host's address. The candidate itself is `nhweb-staging-candidate17.service` with its supervisor, which checks builds, host headroom and the shared recovery lock; the lease only starts and stops it. Set `ClientAliveInterval` on the recovery host's SSH service as well, so a lost relay connection ends the lease. The recovery SSH service needs no restart for these files.
 
 On the panel host, substitute the placeholders, create `/etc/nhweb-backup-staging-preview-relay` (0700) with the files above and a new ed25519 host key, check with `sshd -t -f .../sshd_config`, then `systemctl daemon-reload` and `systemctl enable --now nhweb-backup-staging-preview-relay.service`. Point the panel's staging tenant target at the relay in `PANEL_STATUS_DIR/config.json`:
 
@@ -61,8 +65,12 @@ Adding `find-tenants` to the relay allows it only. Search becomes available when
 
 Panel host: point the staging tenant target in `config.json` back at its previous value, then `systemctl disable --now nhweb-backup-staging-preview-relay.service`. To remove only search, take `find-tenants` out of `fields` in the relay; the bridge flag can stay as it is.
 
-Recovery host: restore `ssh-recovery.before-staging-preview-lease` over `ssh-recovery`, remove `/etc/sudoers.d/nhweb-staging-preview` and the lease, and stop `nhweb-staging-candidate17.service` if it is running.
+Recovery host: restore `ssh-recovery.before-staging-preview-lease` over `ssh-recovery`, remove `/etc/sudoers.d/nhweb-staging-preview` and the lease, stop `nhweb-staging-candidate17.service` if it is running, and run `systemctl reset-failed nhweb-staging-candidate17.service`.
+
+## Known limits
+
+The relay runs as root, and its SSH service uses PAM, as the host's other forced-command services do. Neither unit is sandboxed with systemd options yet. The committed snapshot ID and install paths are not secrets, but they describe the deployment.
 
 ## Test
 
-`scripts/test_nhws_staging_preview.py` checks the relay's admitted actions and refusals, that only a preview takes the candidate lease, the capabilities guard, the recovery host's dispatch, sudo rule and lease bounds, and that no private address is committed.
+`scripts/test_nhws_staging_preview.py` checks the relay's admitted actions and refusals, strict JSON parsing and the canonical request it forwards, that only a preview of the admitted snapshot takes the candidate lease, that the reply comes before the lease is released, the lease answers and bridge failures, the capabilities guard, the lease's start, health, build and cleanup paths, the recovery host's dispatch and sudo rule, that the relay's keys are outside the panel's mount, and that no private address is committed. It does not run `sshd -t`; do that on the host before installing.

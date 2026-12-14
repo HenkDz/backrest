@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -B
+#!/usr/bin/python3 -I -B
 """Relay only staging preview v2 requests. Preview gets an SSH-bound candidate lease."""
 import json
 import os
@@ -9,20 +9,37 @@ import signal
 import subprocess
 import sys
 import syslog
+import time
 from contextlib import contextmanager, nullcontext
 
+# Operators only; the panel container mounts this directory read-only.
 PANEL = Path("PANEL_STATUS_DIR")
+# The upstream keys stay outside anything the panel container can read, so the
+# panel can only reach the recovery host and the bridge through this allowlist.
+KEYS = Path("/etc/nhweb-backup-staging-preview-relay/upstream")
 SNAPSHOT = "1aaafc641386d8181d17dbf3d06b9030bfa515855c0743c86427e216a7ef2308"
 FAMILIES = ["customers","orders","invoices","payments","stock_movements"]
 LIMIT = 65536
+# sshd's ForceCommand stops the relay after 100 seconds. The reply must be
+# written before then, with time left to release the lease.
+DEADLINE = 86
+# The lease needs up to 25 seconds to start and 24 to become healthy, after
+# a 10 second connection.
+READY_SECONDS = 62
+STARTED = time.monotonic()
+replied = False
 
 
 class Refusal(Exception):
     pass
 
 
-def timeout(*_):
-    raise Refusal("snapshot_unavailable")
+def interrupted(*_):
+    raise Refusal("bridge_unavailable")
+
+
+def slow_request(*_):
+    raise Refusal("invalid_request")
 
 
 def require(valid, code="invalid_request"):
@@ -36,23 +53,51 @@ def unique(pairs):
     return result
 
 
+def no_constant(_):
+    raise Refusal("invalid_request")
+
+
+def parse(raw):
+    """Strict JSON: UTF-8 without a BOM, no NaN or Infinity, no duplicate keys."""
+    try:
+        text = raw.decode("utf-8")
+        require(not text.startswith("﻿"))
+        return json.loads(text, object_pairs_hook=unique, parse_constant=no_constant)
+    except (UnicodeDecodeError, RecursionError, json.JSONDecodeError):
+        raise Refusal("invalid_request") from None
+
+
+def canonical(data):
+    """What the bridge receives: the validated request, re-encoded."""
+    try:
+        return json.dumps(data, ensure_ascii=False, separators=(",",":"), allow_nan=False).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, RecursionError):
+        # A lone surrogate, for example, survives json.loads but not UTF-8.
+        raise Refusal("invalid_request") from None
+
+
+def remaining():
+    return DEADLINE - (time.monotonic() - STARTED)
+
+
 def ssh(key, known, target, port, command):
-    return ["/usr/bin/ssh","-F","/dev/null","-T","-i",str(PANEL/key),"-o","BatchMode=yes",
+    return ["/usr/bin/ssh","-F","/dev/null","-T","-i",str(KEYS/key),"-o","BatchMode=yes",
             "-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","GlobalKnownHostsFile=/dev/null",
-            "-o","UserKnownHostsFile="+str(PANEL/known),"-o","HostKeyAlgorithms=ssh-ed25519",
+            "-o","UserKnownHostsFile="+str(KEYS/known),"-o","HostKeyAlgorithms=ssh-ed25519",
             "-o","ClearAllForwardings=yes","-o","ForwardAgent=no","-o","RequestTTY=no",
             "-o","ConnectTimeout=10","-o","ServerAliveInterval=10","-o","ServerAliveCountMax=3",
             "-p",str(port),target,command]
 
 
-def cleanup(proc):
+def release(proc):
+    """End the lease session. The lease stops the candidate on EOF or hangup."""
     if proc.stdin:
         try:
             proc.stdin.close()
-        except BrokenPipeError:
+        except OSError:
             pass
     try:
-        proc.wait(timeout=24)
+        proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.terminate()
         try:
@@ -72,12 +117,16 @@ def candidate():
     try:
         proc.stdin.write(b"nhws-staging-preview-v1\n")
         proc.stdin.flush()
-        require(select.select([proc.stdout],[],[],32)[0],"snapshot_unavailable")
+        require(select.select([proc.stdout],[],[],min(READY_SECONDS,remaining()))[0],"bridge_unavailable")
         state=proc.stdout.readline(16)
-        require(state==b"READY\n","rehearsal_busy" if state==b"BUSY\n" else "snapshot_unavailable")
+        if state==b"BUSY\n":
+            raise Refusal("rehearsal_busy")
+        if state==b"UNHEALTHY\n":
+            raise Refusal("rehearsal_failed")
+        require(state==b"READY\n","bridge_unavailable")
         yield
     finally:
-        cleanup(proc)
+        release(proc)
 
 
 def numeric_id(x):
@@ -86,13 +135,15 @@ def numeric_id(x):
 
 def request_from_panel():
     require(os.environ.get("SSH_ORIGINAL_COMMAND")=="nhws-dzdistro-tenant-recovery","forbidden")
+    signal.signal(signal.SIGALRM,slow_request)
     signal.alarm(8)
     try:
         raw=sys.stdin.buffer.read(LIMIT+1)
     finally:
         signal.alarm(0)
+        signal.signal(signal.SIGALRM,interrupted)
     require(len(raw)<=LIMIT)
-    data=json.loads(raw,object_pairs_hook=unique)
+    data=parse(raw)
     require(isinstance(data,dict) and type(data.get("version")) is int and data["version"]==2)
     require(data.get("environment")=="staging","forbidden")
     operators=json.loads((PANEL/"config.json").read_text())["operators"]
@@ -109,7 +160,7 @@ def request_from_panel():
     if action=="find-tenants":
         # The bridge applies the exact rules; this only bounds what reaches it.
         query=data["query"]
-        require(isinstance(query,str) and 3<=len(query.strip())<=64 and len(query.encode())<=256)
+        require(isinstance(query,str) and 3<=len(query.strip())<=64 and len(query.encode("utf-8","surrogatepass"))<=256)
     if action=="preview":
         require(data["snapshotId"]==SNAPSHOT,"snapshot_unavailable")
         require(numeric_id(data["tenantId"]) and isinstance(data["selection"],list))
@@ -124,39 +175,61 @@ def request_from_panel():
                 ref=(item["family"],item["id"])
                 require(ref not in seen)
                 seen.add(ref)
-    return data,raw
+    return data,canonical(data)
+
+
+def reply_from_bridge(data,request):
+    budget=min(55,remaining())
+    require(budget>=5,"bridge_unavailable")
+    args=ssh("staging-preview-key","staging-preview-known-hosts","dz-staging-bridge@STAGING_BRIDGE_TAILNET_IP",22230,"nhws-dzdistro-tenant-recovery")
+    try:
+        completed=subprocess.run(args,input=request,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=budget)
+    except subprocess.TimeoutExpired:
+        raise Refusal("bridge_unavailable") from None
+    if not completed.stdout:
+        stderr=completed.stderr.lower()
+        matched=[x for x in (b"timed out",b"connection refused",b"connection closed",b"permission denied",
+                              b"host key verification failed",b"connection reset",b"no route to host") if x in stderr]
+        syslog.syslog(syslog.LOG_WARNING, "staging preview bridge produced no reply, ssh exit="+str(completed.returncode)
+                      +", hints="+",".join(x.decode() for x in matched))
+    require(len(completed.stdout)<=LIMIT,"bridge_unavailable")
+    try:
+        reply=json.loads(completed.stdout,object_pairs_hook=unique)
+    except (ValueError, RecursionError, Refusal):
+        raise Refusal("bridge_unavailable") from None
+    require(isinstance(reply,dict) and reply.get("version")==2 and reply.get("environment")=="staging"
+            and type(reply.get("ok")) is bool,"bridge_unavailable")
+    if data["action"]=="capabilities" and reply["ok"]:
+        require(all(reply.get(k) is False for k in ("originalEnabled","applyEnabled","reverseEnabled")),"bridge_unavailable")
+    return completed.stdout,reply["ok"]
 
 
 def main():
-    data,raw=request_from_panel()
+    data,request=request_from_panel()
     selector=candidate() if data["action"]=="preview" else nullcontext()
     with selector:
-        args=ssh("staging-preview-key","staging-preview-known-hosts","dz-staging-bridge@STAGING_BRIDGE_TAILNET_IP",22230,"nhws-dzdistro-tenant-recovery")
-        completed=subprocess.run(args,input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=55)
-        if not completed.stdout:
-            stderr=completed.stderr.lower()
-            matched=[x for x in (b"timed out",b"connection refused",b"connection closed",b"permission denied",
-                                  b"host key verification failed",b"connection reset",b"no route to host") if x in stderr]
-            syslog.syslog(syslog.LOG_WARNING, "staging preview bridge produced no reply, ssh exit="+str(completed.returncode)
-                          +", hints="+",".join(x.decode() for x in matched))
-        require(len(completed.stdout)<=LIMIT,"bridge_unavailable")
-        reply=json.loads(completed.stdout,object_pairs_hook=unique)
-        require(isinstance(reply,dict) and reply.get("version")==2 and reply.get("environment")=="staging"
-                and type(reply.get("ok")) is bool,"bridge_unavailable")
-        if data["action"]=="capabilities" and reply["ok"]:
-            require(all(reply.get(k) is False for k in ("originalEnabled","applyEnabled","reverseEnabled")),"bridge_unavailable")
-    sys.stdout.buffer.write(completed.stdout)
-    return 0 if reply["ok"] else 1
+        output,ok=reply_from_bridge(data,request)
+        # Reply before the lease is released, so a slow release cannot cost the answer.
+        global replied
+        replied = True
+        sys.stdout.buffer.write(output)
+        sys.stdout.buffer.flush()
+    return 0 if ok else 1
 
 
 if __name__=="__main__":
     for sig in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM,signal.SIGALRM):
-        signal.signal(sig,timeout)
+        signal.signal(sig,interrupted)
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, Refusal) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError, Refusal) as error:
         if not isinstance(error,Refusal):
             syslog.syslog(syslog.LOG_WARNING, "staging preview relay exception: "+type(error).__name__)
         code=str(error) if isinstance(error,Refusal) else "bridge_unavailable"
-        print(json.dumps({"version":2,"environment":"staging","ok":False,"code":code}))
+        if replied:
+            sys.exit(1)
+        try:
+            print(json.dumps({"version":2,"environment":"staging","ok":False,"code":code}),flush=True)
+        except OSError:
+            pass
         sys.exit(1)

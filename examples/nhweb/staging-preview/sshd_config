@@ -16,6 +16,8 @@ PermitTTY no
 PermitUserRC no
 AllowUsers root@PANEL_NETWORK_SUBNET
 LoginGraceTime 8
+ClientAliveInterval 10
+ClientAliveCountMax 3
 MaxSessions 1
 MaxStartups 3:50:6
 ForceCommand /usr/bin/timeout -k 6s 100s /etc/nhweb-backup-staging-preview-relay/preview-relay
