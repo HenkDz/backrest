@@ -164,6 +164,53 @@ describe("hosted DZDistro backups", () => {
     ).toHaveAttribute("href", "/database-restore");
   });
 
+  it("lists only backups DZDistro admitted for previews when configured", async () => {
+    const answer = fetchBackup.getMockImplementation()!;
+    fetchBackup.mockImplementation(async (url, options?: RequestInit) => {
+      const response = await answer(url, options);
+      if (body(options)) return response;
+      const summary = await response.json();
+      return {
+        ok: true,
+        json: async () => ({
+          ...summary,
+          tenantAdmissionListed: ["production"],
+        }),
+      };
+    });
+    render(<DZDistroBackups />);
+    fireEvent.click(await screen.findByRole("button", { name: "Production" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load recent backups" }),
+    );
+    await screen.findByRole("option", {
+      name: new RegExp(snapshotId.slice(0, 12)),
+    });
+    expect(
+      screen.queryByRole("option", {
+        name: new RegExp(oldSnapshotId.slice(0, 12)),
+      }),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        /DZDistro has admitted for previews \(1 of 2 recent backups\)/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/find it by full ID/)).toBeTruthy();
+  });
+
+  it("lists every backup when no admitted list is configured", async () => {
+    render(<DZDistroBackups />);
+    fireEvent.click(await screen.findByRole("button", { name: "Production" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load recent backups" }),
+    );
+    await screen.findByRole("option", {
+      name: new RegExp(oldSnapshotId.slice(0, 12)),
+    });
+    expect(screen.queryByText(/admitted for previews/)).toBeNull();
+  });
+
   it("allows an older snapshot for rehearsal and hides its tenant preview", async () => {
     render(<DZDistroBackups />);
     await chooseSnapshot(oldSnapshotId);
