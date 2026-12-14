@@ -26,6 +26,7 @@ import {
   families,
   names,
   numericId,
+  validId,
   operationId,
   refusal,
   request,
@@ -38,6 +39,16 @@ import {
   type Snapshot,
 } from "./dzdistroBackupsClient";
 import { sha256Hex } from "./dzdistroPayloadClient";
+import { TenantFinder } from "./DZDistroTenantFinder";
+
+// A disabled button always says what is missing.
+function Missing({ children }: { children: string }) {
+  return children ? (
+    <Text role="status" color="fg.muted" fontSize="sm">
+      {children}
+    </Text>
+  ) : null;
+}
 
 type LoadedPreview = Preview & {
   bridgeVersion: Capabilities["version"];
@@ -83,6 +94,7 @@ export function DZDistroTenantRecovery({
   const [capabilityError, setCapabilityError] = useState("");
   const [mode, setMode] = useState<"selective" | "rollback">("selective");
   const [tenantId, setTenantId] = useState("");
+  const [company, setCompany] = useState("");
   const [records, setRecords] = useState<Selection[]>([]);
   const [family, setFamily] = useState<Family>("orders");
   const [recordId, setRecordId] = useState("");
@@ -257,6 +269,36 @@ export function DZDistroTenantRecovery({
   const canPreview = Boolean(
     snapshot?.tenantEligible && capability?.previewEnabled,
   );
+  const canSearch = capability?.tenantSearchEnabled === true;
+  const typedTenant = tenantId.trim();
+  const previewMissing = !typedTenant
+    ? canSearch
+      ? "Find the company above, or enter its numeric tenant ID, to continue."
+      : "Enter the numeric tenant ID to continue."
+    : !numericId.test(tenantId)
+      ? `“${typedTenant}” is not a tenant ID. A tenant ID is a whole number, such as 42. ${
+          canSearch
+            ? "Use the search above to find the company by name, email or phone."
+            : "A company name cannot be entered here."
+        }`
+      : !validId(tenantId)
+        ? "This number is larger than any tenant ID."
+        : mode === "selective" && records.length === 0
+          ? "Add at least one record to recover, or choose “Roll back one tenant”."
+          : "";
+  const recordMissing = !capability?.families.includes(family)
+    ? "The recovery bridge does not offer this record family."
+    : !recordId.trim()
+      ? "Enter a record ID to add it."
+      : !validId(recordId)
+        ? "A record ID is a whole number no larger than 9223372036854775807."
+        : records.length >= 100
+          ? "A preview takes at most 100 records."
+          : records.some(
+                (record) => record.family === family && record.id === recordId,
+              )
+            ? "This record is already in the list."
+            : "";
   return (
     <Stack
       gap={4}
@@ -294,17 +336,31 @@ export function DZDistroTenantRecovery({
       )}
       {canPreview && (
         <chakra.fieldset display="grid" gap={3} disabled={busy}>
+          {canSearch && (
+            <TenantFinder
+              environment={environment}
+              onPick={(tenant) => {
+                setTenantId(tenant.tenantId);
+                setCompany(tenant.name);
+                clearPreview();
+              }}
+            />
+          )}
           <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
-            <Field.Root>
+            <Field.Root invalid={Boolean(typedTenant) && !validId(tenantId)}>
               <Field.Label>Tenant ID</Field.Label>
               <Input
                 inputMode="numeric"
                 value={tenantId}
                 onChange={(event) => {
-                  setTenantId(event.target.value);
+                  setTenantId(event.target.value.trim());
+                  setCompany("");
                   clearPreview();
                 }}
               />
+              {company && (
+                <Field.HelperText>Selected company: {company}</Field.HelperText>
+              )}
             </Field.Root>
             <Field.Root>
               <Field.Label>Recovery mode</Field.Label>
@@ -368,20 +424,12 @@ export function DZDistroTenantRecovery({
                   <Input
                     inputMode="numeric"
                     value={recordId}
-                    onChange={(event) => setRecordId(event.target.value)}
+                    onChange={(event) => setRecordId(event.target.value.trim())}
                   />
                 </Field.Root>
                 <Button
                   variant="outline"
-                  disabled={
-                    !capability?.families.includes(family) ||
-                    !numericId.test(recordId) ||
-                    records.length >= 100 ||
-                    records.some(
-                      (record) =>
-                        record.family === family && record.id === recordId,
-                    )
-                  }
+                  disabled={recordMissing !== ""}
                   onClick={() => {
                     setRecords([...records, { family, id: recordId }]);
                     setRecordId("");
@@ -391,6 +439,7 @@ export function DZDistroTenantRecovery({
                   Add record
                 </Button>
               </Flex>
+              <Missing>{recordMissing}</Missing>
               {records.length > 0 && (
                 <Flex gap={2} wrap="wrap">
                   {records.map((record, index) => (
@@ -414,15 +463,13 @@ export function DZDistroTenantRecovery({
           <Button
             alignSelf="start"
             variant="outline"
-            disabled={
-              !numericId.test(tenantId) ||
-              (mode === "selective" && records.length === 0)
-            }
+            disabled={previewMissing !== ""}
             onClick={() => void readPreview(false)}
           >
             Preview{" "}
             {mode === "selective" ? "selected records" : "tenant rollback"}
           </Button>
+          <Missing>{previewMissing}</Missing>
         </chakra.fieldset>
       )}
       {preview && (
@@ -582,6 +629,13 @@ export function DZDistroTenantRecovery({
               Check status
             </Button>
           </Flex>
+          <Missing>
+            {operationId.test(statusId)
+              ? ""
+              : statusId.trim()
+                ? "A preview or operation ID is 32 characters of 0–9 and a–f."
+                : "Enter a preview or operation ID to check its status."}
+          </Missing>
           {operation && (
             <Box aria-live="polite">
               <Text>
@@ -661,6 +715,15 @@ export function DZDistroTenantRecovery({
                 Preview reversal
               </Button>
             </Flex>
+          )}
+          {capability.reverseEnabled && (
+            <Missing>
+              {operationId.test(originalOperation)
+                ? ""
+                : originalOperation.trim()
+                  ? "An operation ID is 32 characters of 0–9 and a–f."
+                  : "Enter the ID of the applied operation to preview its reversal."}
+            </Missing>
           )}
         </chakra.fieldset>
       )}

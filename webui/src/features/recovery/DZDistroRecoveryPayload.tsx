@@ -195,6 +195,12 @@ export function OriginalRecordReader({
           >
             View original
           </Button>
+          {(!numericId.test(tenantId) || !numericId.test(id)) && (
+            <Text role="status" color="fg.muted" fontSize="sm">
+              Enter the tenant ID and the record ID, both whole numbers, to view
+              the original.
+            </Text>
+          )}
         </chakra.fieldset>
       </Box>
       {loading && (
