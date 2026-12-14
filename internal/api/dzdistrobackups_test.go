@@ -245,3 +245,26 @@ func TestDZDistroBackupsRejectsInvalidAdmittedSnapshots(t *testing.T) {
 		})
 	}
 }
+
+func TestDZDistroBackupsForwardsAdmittedSnapshotPreview(t *testing.T) {
+	h, cfg := dzdistroFixture(t)
+	cfg.TenantAdmitted = map[string][]string{"production": {strings.Repeat("e", 64), testRecoverySnapshot}}
+	dzdistroWriteConfig(t, h, cfg)
+	var aliases []string
+	h.run = func(_ context.Context, _, alias, _ string, input any, _ int) ([]byte, error) {
+		aliases = append(aliases, alias)
+		if input.(dzdistroWorkerAction).Action == "snapshots" {
+			return []byte(`{"version":1,"environment":"production","ok":true,"snapshots":[{"id":"` +
+				testRecoverySnapshot + `","time":"2026-12-12T01:00:00Z"}]}`), nil
+		}
+		return []byte(`{"version":1,"environment":"production","ok":true,"preview":{"id":"` +
+			strings.Repeat("b", 32) + `","mode":"selective","tenantId":"42","snapshotId":"` +
+			testRecoverySnapshot + `","expiresAt":"2026-12-12T10:00:00Z","ready":false,"blockers":["dependency_uncovered"],"changes":[]}}`), nil
+	}
+	body := `{"action":"preview","environment":"production","mode":"selective","tenantId":"42","snapshotId":"` +
+		testRecoverySnapshot + `","selection":[{"family":"customers","id":"39"}]}`
+	resp := recoveryHTTP(h, http.MethodPost, body, true)
+	if resp.Code != 200 || strings.Join(aliases, ",") != "recovery-host,production-bridge" {
+		t.Fatalf("admitted snapshot preview did not reach the lookup and bridge: %d %v %s", resp.Code, aliases, resp.Body)
+	}
+}

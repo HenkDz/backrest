@@ -192,11 +192,9 @@ describe("hosted DZDistro backups", () => {
       }),
     ).toBeNull();
     expect(
-      screen.getByText(
-        /DZDistro has admitted for previews \(1 of 2 recent backups\)/,
-      ),
+      screen.getByText(/Showing 1 of 2 recent backups: the one admitted/),
     ).toBeTruthy();
-    expect(screen.getByText(/find it by full ID/)).toBeTruthy();
+    expect(screen.getByText(/enter its full snapshot ID/)).toBeTruthy();
   });
 
   it("lists every backup when no admitted list is configured", async () => {

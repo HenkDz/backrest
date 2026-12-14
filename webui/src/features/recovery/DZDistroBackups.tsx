@@ -324,11 +324,12 @@ function RecoveryWorkspace({
             {admittedOnly && loaded && snapshots.length > 0 && (
               <Text fontSize="sm" color="fg.muted">
                 {listed.length
-                  ? `Showing the ${listed.length === 1 ? "backup" : `${listed.length} backups`} DZDistro has admitted for previews (${listed.length} of ${snapshots.length} recent backups).`
-                  : `None of the ${snapshots.length} recent backups is admitted for previews yet.`}{" "}
-                A preview runs against a candidate database that was built and
-                checked from one backup, so DZDistro refuses previews of any
-                other backup. To rehearse another backup, find it by full ID.
+                  ? `Showing ${listed.length} of ${snapshots.length} recent backups: ${listed.length === 1 ? "the one" : "those"} admitted for previews.`
+                  : `None of the ${snapshots.length} recent backups is admitted for previews.`}{" "}
+                Each preview runs against a candidate database built and checked
+                from one backup, so the panel does not offer previews of the
+                others. To rehearse one of them, enter its full snapshot ID
+                below.
               </Text>
             )}
             <Flex gap={2} wrap="wrap" align="end">
