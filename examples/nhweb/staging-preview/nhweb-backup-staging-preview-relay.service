@@ -1,0 +1,12 @@
+[Unit]
+Description=Backrest staging-only on-demand preview relay
+Wants=network-online.target
+After=network-online.target docker.service
+[Service]
+RuntimeDirectory=nhweb-backup-staging-preview-relay
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/sshd -D -e -f /etc/nhweb-backup-staging-preview-relay/sshd_config
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

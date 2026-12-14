@@ -1,0 +1,1 @@
+nhweb-recovery ALL=(root) NOPASSWD: /usr/local/libexec/nhweb-backups/staging-preview-lease ""

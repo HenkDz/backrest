@@ -1,0 +1,1 @@
+restrict,from="PANEL_NETWORK_SUBNET",command="/usr/bin/timeout -k 6s 100s /etc/nhweb-backup-staging-preview-relay/preview-relay" ssh-ed25519 PANEL_RELAY_PUBLIC_KEY nhweb-backrest-preview-relay
