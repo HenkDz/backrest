@@ -1,6 +1,7 @@
 package api
 
 import (
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -34,20 +35,48 @@ func (action dzdistroAction) validSearch(version int) bool {
 		length >= dzdistroSearchMinQuery && length <= dzdistroSearchMaxQuery && len(action.Query) <= 256
 }
 
-func dzdistroMasked(value *string) bool {
-	return value == nil || len(*value) <= 80 && strings.Contains(*value, "***") &&
-		!strings.ContainsFunc(*value, unicode.IsControl)
+// The bridge reveals at most the first character of a long address part and the
+// last label of the domain, and the last three digits of a phone number.
+var (
+	dzdistroMaskedEmail = regexp.MustCompile(`^[^@\s\p{Z}\p{C}*.]?\*\*\*@[^@\s\p{Z}\p{C}*.]?\*\*\*(?:\.[\p{L}\p{N}-]{1,24})?$`)
+	dzdistroMaskedPhone = regexp.MustCompile(`^\*\*\*[0-9]{3}$`)
+)
+
+func dzdistroMasked(value *string, pattern *regexp.Regexp) bool {
+	return value == nil || pattern.MatchString(*value)
+}
+
+// dzdistroSearchLabel is a printable single-line name: no control or format
+// characters that could make one company look like another in the pick list.
+func dzdistroSearchLabel(value string) bool {
+	return dzdistroValidReference(value) && !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.In(r, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp)
+	})
+}
+
+// dzdistroSearchReply is all that reaches the browser for a search.
+type dzdistroSearchReply struct {
+	Version     int                   `json:"version"`
+	Environment string                `json:"environment"`
+	OK          bool                  `json:"ok"`
+	Tenants     []dzdistroTenantMatch `json:"tenants"`
+	Truncated   bool                  `json:"truncated"`
 }
 
 func (reply dzdistroWorkerReply) validSearch() bool {
+	if reply.Code != "" || reply.PreviewEnabled != nil || reply.ApplyEnabled != nil || reply.ReverseEnabled != nil ||
+		reply.Families != nil || reply.OriginalEnabled != nil || reply.RecreateFamilies != nil || reply.Snapshots != nil ||
+		reply.Rehearsal != nil || reply.Preview != nil || reply.Operation != nil || reply.SearchEnabled != nil {
+		return false
+	}
 	if reply.Tenants == nil || reply.Truncated == nil || len(*reply.Tenants) > dzdistroSearchLimit {
 		return false
 	}
 	seen := make(map[string]bool, len(*reply.Tenants))
 	for _, tenant := range *reply.Tenants {
 		if !dzdistroNumericID(tenant.TenantID) || seen[tenant.TenantID] ||
-			!dzdistroValidReference(tenant.Name) || !dzdistroValidReference(tenant.Slug) ||
-			!dzdistroMasked(tenant.Email) || !dzdistroMasked(tenant.Phone) {
+			!dzdistroSearchLabel(tenant.Name) || !dzdistroSearchLabel(tenant.Slug) ||
+			!dzdistroMasked(tenant.Email, dzdistroMaskedEmail) || !dzdistroMasked(tenant.Phone, dzdistroMaskedPhone) {
 			return false
 		}
 		seen[tenant.TenantID] = true

@@ -26,6 +26,7 @@ import {
   families,
   names,
   numericId,
+  validId,
   operationId,
   refusal,
   request,
@@ -280,20 +281,24 @@ export function DZDistroTenantRecovery({
             ? "Use the search above to find the company by name, email or phone."
             : "A company name cannot be entered here."
         }`
-      : mode === "selective" && records.length === 0
-        ? "Add at least one record to recover, or choose “Roll back one tenant”."
-        : "";
-  const recordMissing = !recordId.trim()
-    ? "Enter a record ID to add it."
-    : !numericId.test(recordId)
-      ? "A record ID is a whole number."
-      : records.length >= 100
-        ? "A preview takes at most 100 records."
-        : records.some(
-              (record) => record.family === family && record.id === recordId,
-            )
-          ? "This record is already in the list."
+      : !validId(tenantId)
+        ? "This number is larger than any tenant ID."
+        : mode === "selective" && records.length === 0
+          ? "Add at least one record to recover, or choose “Roll back one tenant”."
           : "";
+  const recordMissing = !capability?.families.includes(family)
+    ? "The recovery bridge does not offer this record family."
+    : !recordId.trim()
+      ? "Enter a record ID to add it."
+      : !validId(recordId)
+        ? "A record ID is a whole number no larger than 9223372036854775807."
+        : records.length >= 100
+          ? "A preview takes at most 100 records."
+          : records.some(
+                (record) => record.family === family && record.id === recordId,
+              )
+            ? "This record is already in the list."
+            : "";
   return (
     <Stack
       gap={4}
@@ -342,15 +347,13 @@ export function DZDistroTenantRecovery({
             />
           )}
           <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
-            <Field.Root
-              invalid={Boolean(typedTenant) && !numericId.test(tenantId)}
-            >
+            <Field.Root invalid={Boolean(typedTenant) && !validId(tenantId)}>
               <Field.Label>Tenant ID</Field.Label>
               <Input
                 inputMode="numeric"
                 value={tenantId}
                 onChange={(event) => {
-                  setTenantId(event.target.value);
+                  setTenantId(event.target.value.trim());
                   setCompany("");
                   clearPreview();
                 }}
@@ -421,20 +424,12 @@ export function DZDistroTenantRecovery({
                   <Input
                     inputMode="numeric"
                     value={recordId}
-                    onChange={(event) => setRecordId(event.target.value)}
+                    onChange={(event) => setRecordId(event.target.value.trim())}
                   />
                 </Field.Root>
                 <Button
                   variant="outline"
-                  disabled={
-                    !capability?.families.includes(family) ||
-                    !numericId.test(recordId) ||
-                    records.length >= 100 ||
-                    records.some(
-                      (record) =>
-                        record.family === family && record.id === recordId,
-                    )
-                  }
+                  disabled={recordMissing !== ""}
                   onClick={() => {
                     setRecords([...records, { family, id: recordId }]);
                     setRecordId("");
@@ -444,9 +439,7 @@ export function DZDistroTenantRecovery({
                   Add record
                 </Button>
               </Flex>
-              {(records.length === 0 || recordId.trim() !== "") && (
-                <Missing>{recordMissing}</Missing>
-              )}
+              <Missing>{recordMissing}</Missing>
               {records.length > 0 && (
                 <Flex gap={2} wrap="wrap">
                   {records.map((record, index) => (
@@ -470,10 +463,7 @@ export function DZDistroTenantRecovery({
           <Button
             alignSelf="start"
             variant="outline"
-            disabled={
-              !numericId.test(tenantId) ||
-              (mode === "selective" && records.length === 0)
-            }
+            disabled={previewMissing !== ""}
             onClick={() => void readPreview(false)}
           >
             Preview{" "}

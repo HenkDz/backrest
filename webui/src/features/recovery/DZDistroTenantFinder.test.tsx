@@ -106,7 +106,13 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
       ),
     ).toBeVisible();
     expect(screen.queryByLabelText("Find the company")).not.toBeInTheDocument();
-    fireEvent.change(tenant, { target: { value: "42" } });
+    fireEvent.change(tenant, { target: { value: "9223372036854775808" } });
+    expect(preview).toBeDisabled();
+    expect(
+      screen.getByText("This number is larger than any tenant ID."),
+    ).toBeVisible();
+    fireEvent.change(tenant, { target: { value: " 42 " } });
+    expect(tenant).toHaveValue("42");
     expect(preview).toBeEnabled();
     expect(screen.queryByText(/is not a tenant ID/)).not.toBeInTheDocument();
   });
@@ -124,6 +130,21 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
       screen.getByText(/Add at least one record to recover/),
     ).toBeVisible();
     expect(screen.getByText("Enter a record ID to add it.")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Record ID"), {
+      target: { value: "9" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add record" }));
+    expect(screen.getByRole("button", { name: "Add record" })).toBeDisabled();
+    expect(screen.getByText("Enter a record ID to add it.")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Record ID"), {
+      target: { value: "9" },
+    });
+    expect(
+      screen.getByText("This record is already in the list."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Preview selected records" }),
+    ).toBeEnabled();
   });
 
   it("finds a company by email or phone and fills in its tenant ID", async () => {
@@ -134,6 +155,11 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
     fireEvent.change(box, { target: { value: "at" } });
     expect(search).toBeDisabled();
     expect(screen.getByText(/Type at least 3 characters/)).toBeVisible();
+    fireEvent.change(box, { target: { value: "😀a" } });
+    expect(search).toBeDisabled();
+    fireEvent.change(box, { target: { value: "atlas\tsud" } });
+    expect(search).toBeDisabled();
+    expect(screen.getByText(/Remove tabs and line breaks/)).toBeVisible();
     fireEvent.change(box, { target: { value: "  owner@atlas.example " } });
     fireEvent.click(search);
     expect(await screen.findByText("Atlas Distribution")).toBeVisible();

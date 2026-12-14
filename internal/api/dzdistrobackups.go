@@ -359,7 +359,7 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool 
 		return false
 	}
 	if action.Action == "find-tenants" {
-		return version == 2 && reply.SearchEnabled == nil && reply.validSearch()
+		return version == 2 && reply.validSearch()
 	}
 	if reply.Tenants != nil || reply.Truncated != nil || reply.SearchEnabled != nil && (action.Action != "capabilities" || version != 2) {
 		return false
@@ -555,6 +555,13 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	// Worker refusals carry stable codes. The browser never receives SSH diagnostics.
 	if !*reply.OK {
 		recoveryJSON(w, http.StatusConflict, map[string]string{"code": reply.Code})
+		return
+	}
+	if action.Action == "find-tenants" {
+		recoveryJSON(w, http.StatusOK, dzdistroSearchReply{
+			Version: reply.Version, Environment: reply.Environment, OK: true,
+			Tenants: *reply.Tenants, Truncated: *reply.Truncated,
+		})
 		return
 	}
 	if action.Action == "snapshots" {

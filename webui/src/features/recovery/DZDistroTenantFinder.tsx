@@ -24,11 +24,13 @@ export function TenantFinder({
   } | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState("");
-  const tooShort = query.trim().length < tenantSearchMinimum;
+  // Counted in characters, as DZDistro counts them, not UTF-16 units.
+  const tooShort = Array.from(query.trim()).length < tenantSearchMinimum;
+  const unprintable = /\p{Cc}/u.test(query);
 
   async function search(event: FormEvent) {
     event.preventDefault();
-    if (tooShort || searching) return;
+    if (tooShort || unprintable || searching) return;
     setSearching(true);
     setError("");
     setFound(null);
@@ -68,12 +70,17 @@ export function TenantFinder({
             type="submit"
             variant="outline"
             loading={searching}
-            disabled={tooShort}
+            disabled={tooShort || unprintable}
           >
             Search
           </Button>
         </Flex>
       </Box>
+      {unprintable && (
+        <Text role="status" color="fg.muted" fontSize="sm">
+          Remove tabs and line breaks from the search.
+        </Text>
+      )}
       {tooShort && (
         <Text role="status" color="fg.muted" fontSize="sm">
           Type at least {tenantSearchMinimum} characters of the company name,

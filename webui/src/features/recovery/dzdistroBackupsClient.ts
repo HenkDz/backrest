@@ -93,6 +93,10 @@ export const at = (timestamp: string) => algiers.format(new Date(timestamp));
 export const snapshotId = /^[a-f0-9]{64}$/;
 export const operationId = /^[a-f0-9]{32}$/;
 export const numericId = /^[1-9][0-9]{0,18}$/;
+// A positive ID that fits the 64-bit column DZDistro stores it in.
+export const validId = (value: string) =>
+  numericId.test(value) &&
+  (value.length < 19 || value <= "9223372036854775807");
 export const restoreLabels = {
   running: "Proof running",
   scheduled: "Proof scheduled",

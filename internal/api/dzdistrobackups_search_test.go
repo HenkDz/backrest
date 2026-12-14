@@ -37,6 +37,10 @@ func TestDZDistroTenantSearchForwardsOnlyTheQueryAndReturnsMaskedMatches(t *test
 		(*reply.Tenants)[1].Email != nil {
 		t.Fatalf("search result was not delivered: %d %s", resp.Code, resp.Body)
 	}
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(resp.Body.Bytes(), &keys) != nil || len(keys) != 5 || keys["tenants"] == nil || keys["truncated"] == nil {
+		t.Fatalf("search reply carries more than the search: %s", resp.Body)
+	}
 }
 
 func TestDZDistroTenantSearchRejectsInvalidRequestsBeforeTheWorker(t *testing.T) {
@@ -74,17 +78,23 @@ func TestDZDistroTenantSearchRefusesUnmaskedOversizedOrMisplacedReplies(t *testi
 	match := `{"tenantId":"42","name":"Atlas","slug":"atlas","email":"k***@m***.example","phone":"***456"}`
 	many := strings.TrimSuffix(strings.Repeat(`{"tenantId":"7","name":"Atlas","slug":"atlas","email":null,"phone":null},`, 11), ",")
 	for name, tenants := range map[string]string{
-		"clear email":     strings.Replace(match, "k***@m***.example", "karim@mailbox.example", 1),
-		"clear phone":     strings.Replace(match, "***456", "213555123456", 1),
-		"extra field":     strings.Replace(match, `"slug"`, `"password":"x","slug"`, 1),
-		"numeric id":      strings.Replace(match, `"42"`, `42`, 1),
-		"control in name": strings.Replace(match, "Atlas", `At\u0007las`, 1),
-		"duplicates":      match + "," + match,
-		"eleven":          many,
+		"clear email":      strings.Replace(match, "k***@m***.example", "karim@mailbox.example", 1),
+		"clear phone":      strings.Replace(match, "***456", "213555123456", 1),
+		"extra field":      strings.Replace(match, `"slug"`, `"password":"x","slug"`, 1),
+		"numeric id":       strings.Replace(match, `"42"`, `42`, 1),
+		"control in name":  strings.Replace(match, "Atlas", `At\u0007las`, 1),
+		"bidi in name":     strings.Replace(match, "Atlas", `At\u202Elas`, 1),
+		"email with stars": strings.Replace(match, "k***@m***.example", "karim@mailbox.example***", 1),
+		"long local part":  strings.Replace(match, "k***@m***.example", "ka***@m***.example", 1),
+		"phone with stars": strings.Replace(match, "***456", "213555123456***", 1),
+		"long phone tail":  strings.Replace(match, "***456", "***123456", 1),
+		"duplicates":       match + "," + match,
+		"eleven":           many,
 	} {
 		h.run = func(context.Context, string, string, string, any, int) ([]byte, error) {
 			return []byte(`{"version":2,"environment":"staging","ok":true,"truncated":false,"tenants":[` + tenants + `]}`), nil
 		}
+		h.searches = dzdistroSearchLimiter{}
 		if resp := recoveryHTTP(h, http.MethodPost, dzdistroSearchBody, true); resp.Code != 502 {
 			t.Fatalf("%s accepted: %d %s", name, resp.Code, resp.Body)
 		}
@@ -93,8 +103,11 @@ func TestDZDistroTenantSearchRefusesUnmaskedOversizedOrMisplacedReplies(t *testi
 		"no truncated flag": `{"version":2,"environment":"staging","ok":true,"tenants":[]}`,
 		"no list":           `{"version":2,"environment":"staging","ok":true,"truncated":false}`,
 		"capability mixed":  `{"version":2,"environment":"staging","ok":true,"truncated":false,"tenants":[],"tenantSearchEnabled":true}`,
+		"snapshots mixed":   `{"version":2,"environment":"staging","ok":true,"truncated":false,"tenants":[],"snapshots":[]}`,
+		"preview mixed":     `{"version":2,"environment":"staging","ok":true,"truncated":false,"tenants":[],"previewEnabled":true}`,
 	} {
 		h.run = func(context.Context, string, string, string, any, int) ([]byte, error) { return []byte(reply), nil }
+		h.searches = dzdistroSearchLimiter{}
 		if resp := recoveryHTTP(h, http.MethodPost, dzdistroSearchBody, true); resp.Code != 502 {
 			t.Fatalf("%s accepted: %d %s", name, resp.Code, resp.Body)
 		}
