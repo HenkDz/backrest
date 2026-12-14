@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I -B
+#!/usr/bin/python3 -IB
 """Relay only staging preview v2 requests. Preview gets an SSH-bound candidate lease."""
 import json
 import os
@@ -63,7 +63,8 @@ def parse(raw):
         text = raw.decode("utf-8")
         require(not text.startswith("﻿"))
         return json.loads(text, object_pairs_hook=unique, parse_constant=no_constant)
-    except (UnicodeDecodeError, RecursionError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
+        # ValueError covers bad UTF-8, bad JSON and integers past Python's digit limit.
         raise Refusal("invalid_request") from None
 
 

@@ -106,7 +106,8 @@ class RelayTest(unittest.TestCase):
         self.raw_refused(head + b'"Dem\xff"}')
         self.raw_refused(head + b'NaN}')
         self.raw_refused(head + b'"Demo\\ud800"}')
-        self.raw_refused(b"[" * 100000 + b"]" * 100000)
+        self.raw_refused(b"[" * 30000 + b"]" * 30000)
+        self.raw_refused(head + b"9" * 5000 + b"}")
         self.raw_refused(head + b'"' + b"x" * 65536 + b'"}')
         self.raw_refused(b"")
 
@@ -171,13 +172,15 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(json.loads(out), reply)
 
     def test_a_preview_of_another_snapshot_never_takes_the_lease(self):
-        with mock.patch.object(self.relay, "candidate", side_effect=AssertionError("lease")):
+        lease = mock.Mock(side_effect=AssertionError("lease"))
+        with mock.patch.object(self.relay, "candidate", lease):
             with mock.patch.object(sys, "stdin", Stdin(json.dumps({
                     "version": 2, "environment": "staging", "actor": "admin", "action": "preview", "tenantId": "7",
                     "snapshotId": "c" * 64, "selection": [], "mode": "rollback"}).encode())):
                 with self.assertRaises(self.relay.Refusal) as caught:
                     self.relay.main()
         self.assertEqual(str(caught.exception), "snapshot_unavailable")
+        lease.assert_not_called()
 
     def lease_answer(self, answer):
         proc = mock.Mock()
@@ -245,7 +248,8 @@ class Host:
                       mock.patch.object(lease.os, "geteuid", return_value=0), mock.patch.object(lease.sys, "argv", ["lease"]),
                       mock.patch.object(lease.os.path, "ismount", return_value=True),
                       mock.patch.object(lease.select, "select", return_value=([0], [], [])),
-                      mock.patch.object(lease.os, "read", return_value=b""), mock.patch.object(lease.time, "sleep")):
+                      mock.patch.object(lease.os, "read", return_value=b""), mock.patch.object(lease.time, "sleep"),
+                      mock.patch.object(lease.signal, "pthread_sigmask"), mock.patch.object(lease, "ending", False)):
             patch.start()
             test.addCleanup(patch.stop)
 
@@ -297,6 +301,20 @@ class LeaseTest(unittest.TestCase):
             status, _ = self.run_lease(host)
             self.assertIn(status, ("TimeoutExpired", "EndSession"))
             self.assertEqual(host.calls, ["start", "stop", "reset-failed"])
+
+    def test_a_signal_as_cleanup_begins_still_stops_the_candidate(self):
+        host = Host(self)
+        first = [True]
+
+        def interrupted(*_):
+            if first.pop() if first else False:
+                self.lease.end_session()
+        with mock.patch.object(self.lease.signal, "pthread_sigmask", side_effect=interrupted):
+            status, _ = self.run_lease(host)
+        self.assertEqual(status, "EndSession")
+        self.assertEqual(host.calls, ["start", "stop", "reset-failed"])
+        # A second signal during cleanup does not interrupt it.
+        self.assertIsNone(self.lease.end_session())
 
     def test_an_unhealthy_candidate_is_not_reported_busy(self):
         host = Host(self, health=())
@@ -359,7 +377,10 @@ class FilesTest(unittest.TestCase):
         compile(lease, "staging-preview-lease", "exec")
         self.assertIn('REQUEST = b"nhws-staging-preview-v1\\n"', lease)
         self.assertIn("LEASE_SECONDS = 150", lease)
-        self.assertTrue(lease.startswith("#!/usr/bin/python3 -I -B\n"))
+        for file in ("staging-preview-lease", "preview-relay"):
+            # Linux passes everything after the interpreter as one argument.
+            first = (EXAMPLE / file).read_text().splitlines()[0]
+            self.assertRegex(first, r"^#!/usr/bin/python3( -[A-Za-z]+)?$")
         for name in ("Runner.Worker", "buildkitd", "buildctl", "docker-buildx"):
             self.assertIn(f'"{name}"', lease)
 

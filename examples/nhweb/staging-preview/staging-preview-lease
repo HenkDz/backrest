@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I -B
+#!/usr/bin/python3 -IB
 """Hold the admitted staging candidate only for an authenticated preview connection."""
 import fcntl
 import os
@@ -23,12 +23,20 @@ HEALTH_SECONDS = 24
 LEASE_SECONDS = 150
 
 
+SIGNALS = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
+ending = False
+
+
 class EndSession(Exception):
     pass
 
 
 def end_session(*_):
-    raise EndSession()
+    # Only the first signal interrupts; a second one cannot cut cleanup short.
+    global ending
+    if not ending:
+        ending = True
+        raise EndSession()
 
 
 def call(args, timeout=4):
@@ -146,12 +154,20 @@ def lease():
         # Once the start is requested, the candidate is always stopped here, even
         # when the start timed out, failed, or a signal ended the session.
         status = "REFUSED"
+        stopped = False
         try:
-            status = hold()
+            try:
+                status = hold()
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                stop_candidate()
+                stopped = True
         finally:
-            for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-                signal.signal(s, signal.SIG_IGN)
-            stop_candidate()
+            # Reached without a stop only when a first signal arrived before
+            # the block above took effect; any later signal is a no-op.
+            if not stopped:
+                signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                stop_candidate()
         if status:
             print(status, flush=True)
             return 1
@@ -160,7 +176,7 @@ def lease():
 
 if __name__ == "__main__":
     os.umask(0o077)
-    for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    for s in SIGNALS:
         signal.signal(s, end_session)
     try:
         sys.exit(lease())

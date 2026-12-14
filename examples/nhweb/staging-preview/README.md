@@ -35,13 +35,17 @@ The relay reads the keys and known hosts it uses for the recovery host (`rehears
 On the recovery host, with no CI job running and the candidate stopped:
 
 ```sh
-install -m 700 staging-preview-lease /usr/local/libexec/nhweb-backups/staging-preview-lease
-visudo -cf nhweb-staging-preview.sudoers && install -m 440 nhweb-staging-preview.sudoers /etc/sudoers.d/nhweb-staging-preview
-install -m 700 /usr/local/libexec/nhweb-backups/ssh-recovery /usr/local/libexec/nhweb-backups/ssh-recovery.before-staging-preview-lease
-install -m 755 ssh-recovery /usr/local/libexec/nhweb-backups/ssh-recovery
+set -e
+d=/usr/local/libexec/nhweb-backups
+# Keep the original dispatch only the first time, so a rerun cannot overwrite it.
+[ -e "$d/ssh-recovery.before-staging-preview-lease" ] || install -m 700 "$d/ssh-recovery" "$d/ssh-recovery.before-staging-preview-lease"
+install -m 700 staging-preview-lease "$d/.staging-preview-lease.next" && mv "$d/.staging-preview-lease.next" "$d/staging-preview-lease"
+visudo -cf nhweb-staging-preview.sudoers
+install -m 440 nhweb-staging-preview.sudoers /etc/sudoers.d/.nhweb-staging-preview.next && mv /etc/sudoers.d/.nhweb-staging-preview.next /etc/sudoers.d/nhweb-staging-preview
+install -m 755 ssh-recovery "$d/.ssh-recovery.next" && mv "$d/.ssh-recovery.next" "$d/ssh-recovery"
 ```
 
-Install each file under a temporary name in the same directory and rename it into place, so a running session never sees a partial file; running the steps twice leaves the same result. The `nhweb-recovery` entry in the recovery host's `authorized_keys` forces `ssh-recovery` and allows only the relay host's address. The candidate itself is `nhweb-staging-candidate17.service` with its supervisor, which checks builds, host headroom and the shared recovery lock; the lease only starts and stops it. Set `ClientAliveInterval` on the recovery host's SSH service as well, so a lost relay connection ends the lease. The recovery SSH service needs no restart for these files.
+Each file is installed under a temporary name in the same directory and renamed into place, so a running session never sees a partial file, and a rerun keeps the first backup. The `nhweb-recovery` entry in the recovery host's `authorized_keys` forces `ssh-recovery` and allows only the relay host's address. The candidate itself is `nhweb-staging-candidate17.service` with its supervisor, which checks builds, host headroom and the shared recovery lock; the lease only starts and stops it. Set `ClientAliveInterval` on the recovery host's SSH service as well, so a lost relay connection ends the lease. The recovery SSH service needs no restart for these files.
 
 On the panel host, substitute the placeholders, create `/etc/nhweb-backup-staging-preview-relay` (0700) with the files above and a new ed25519 host key, check with `sshd -t -f .../sshd_config`, then `systemctl daemon-reload` and `systemctl enable --now nhweb-backup-staging-preview-relay.service`. Point the panel's staging tenant target at the relay in `PANEL_STATUS_DIR/config.json`:
 
