@@ -4,7 +4,7 @@ import { TextDecoder as NodeTextDecoder } from "node:util";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders as render } from "../../test/render";
-import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
+import { RecoveryHarness } from "./recoveryHarness";
 
 const fetchBackup = vi.hoisted(() => vi.fn());
 vi.mock("../../api/client", () => ({ authenticatedFetch: fetchBackup }));
@@ -177,22 +177,24 @@ function mockV2({
 }
 
 async function previewSelected() {
-  fireEvent.change(await screen.findByLabelText("Tenant ID"), {
+  fireEvent.change(await screen.findByLabelText("Company ID"), {
     target: { value: "42" },
   });
-  fireEvent.change(screen.getByLabelText("Record ID"), {
-    target: { value: "9" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Add record" }));
-  fireEvent.change(screen.getByLabelText("Record family"), {
-    target: { value: "payments" },
-  });
-  fireEvent.change(screen.getByLabelText("Record ID"), {
-    target: { value: "10" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Add record" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use this ID" }));
+  for (const [family, id] of [
+    ["invoices", "9"],
+    ["payments", "10"],
+  ]) {
+    fireEvent.change(screen.getByLabelText("Type of record"), {
+      target: { value: family },
+    });
+    fireEvent.change(screen.getByLabelText("Record ID in DZDistro"), {
+      target: { value: id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add record" }));
+  }
   fireEvent.click(
-    screen.getByRole("button", { name: "Preview selected records" }),
+    screen.getByRole("button", { name: "Preview in Production" }),
   );
   return screen.findByRole("button", { name: "Load complete plan" });
 }
@@ -220,12 +222,12 @@ describe("DZDistro recovery bridge v2", () => {
     vi.stubGlobal("URL", ExportURL);
     try {
       render(
-        <DZDistroTenantRecovery
+        <RecoveryHarness
           environment={environment}
           snapshot={{ ...snapshot, tenantEligible: false }}
         />,
       );
-      fireEvent.change(await screen.findByLabelText("Original tenant ID"), {
+      fireEvent.change(await screen.findByLabelText("Original company ID"), {
         target: { value: "42" },
       });
       fireEvent.change(screen.getByLabelText("Original record ID"), {
@@ -234,8 +236,8 @@ describe("DZDistro recovery bridge v2", () => {
       fireEvent.click(screen.getByRole("button", { name: "View original" }));
       expect(await screen.findByText(/Établissement test/)).toBeVisible();
       expect(
-        screen.queryByRole("button", { name: "Preview selected records" }),
-      ).not.toBeInTheDocument();
+        screen.getByRole("button", { name: "Preview in Production" }),
+      ).toBeDisabled();
       expect(calls("read-original").map((request) => request.cursor)).toEqual([
         null,
         "page_2",
@@ -261,9 +263,7 @@ describe("DZDistro recovery bridge v2", () => {
 
   it("verifies the whole plan before showing APPLY and displays the assigned number and operation reference", async () => {
     const { plan } = mockV2();
-    render(
-      <DZDistroTenantRecovery environment={environment} snapshot={snapshot} />,
-    );
+    render(<RecoveryHarness environment={environment} snapshot={snapshot} />);
     const load = await previewSelected();
     expect(
       screen.queryByLabelText("Type the exact confirmation"),
@@ -281,38 +281,82 @@ describe("DZDistro recovery bridge v2", () => {
       target: { value: phrase },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Recover these records" }),
+      screen.getByRole("button", {
+        name: "Restore these records in Production",
+      }),
     );
     expect(await screen.findByText("FAC-0019")).toBeVisible();
     expect(screen.getByText("cash-20")).toBeVisible();
     expect(calls("apply")).toEqual([
       { action: "apply", environment, previewId, confirmation: phrase },
     ]);
+    expect(screen.getByText("What happened")).toHaveFocus();
+    expect(screen.queryByText(/Nothing has been changed/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Preview ID to check"), {
+      target: { value: previewId },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Check status" }));
-    await waitFor(() => expect(calls("status")).toHaveLength(1));
-    expect(await screen.findByText("FAC-0019")).toBeVisible();
-    fireEvent.change(screen.getByLabelText("Look up status by"), {
+    await waitFor(() =>
+      expect(screen.getAllByText("FAC-0019")).toHaveLength(2),
+    );
+    fireEvent.change(screen.getByLabelText("Look up by"), {
       target: { value: "operationId" },
     });
-    fireEvent.change(screen.getByLabelText("Operation ID for status"), {
+    fireEvent.change(screen.getByLabelText("Operation ID to check"), {
       target: { value: operationId },
     });
     fireEvent.click(screen.getByRole("button", { name: "Check status" }));
     await waitFor(() =>
-      expect(calls("status")[1]).toEqual({
-        action: "status",
-        environment,
-        operationId,
+      expect(calls("status")).toEqual([
+        { action: "status", environment, previewId },
+        { action: "status", environment, operationId },
+      ]),
+    );
+  });
+
+  it("says the outcome is unknown after a lost reply and checks it by preview ID", async () => {
+    const { plan } = mockV2();
+    const answer = fetchBackup.getMockImplementation()!;
+    fetchBackup.mockImplementation(async (url, options: RequestInit) =>
+      JSON.parse(String(options.body)).action === "apply"
+        ? {
+            ok: false,
+            json: async () => ({ error: "The recovery outcome is unknown." }),
+          }
+        : answer(url, options),
+    );
+    render(<RecoveryHarness environment={environment} snapshot={snapshot} />);
+    fireEvent.click(await previewSelected());
+    const phrase = `APPLY ${previewId} ${plan.digest}`;
+    fireEvent.change(
+      await screen.findByLabelText("Type the exact confirmation"),
+      { target: { value: phrase } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Restore these records in Production",
       }),
     );
-    expect(await screen.findByText("cash-20")).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "It is not certain what happened",
+    );
+    // The earlier "ready, nothing changed" message would now be wrong.
+    expect(screen.queryByText(/Nothing has been changed/)).toBeNull();
+    expect(screen.queryByText(/^Ready: /)).toBeNull();
+    expect(screen.queryByLabelText("Type the exact confirmation")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check what happened" }),
+    );
+    expect(await screen.findByText(/^Restored · /)).toBeVisible();
+    expect(calls("apply")).toHaveLength(1);
+    expect(calls("status")).toEqual([
+      { action: "status", environment, previewId },
+    ]);
   });
 
   it("keeps confirmation unavailable after an otherwise valid page sequence changes the bytes", async () => {
     mockV2({ corruptPlan: true });
-    render(
-      <DZDistroTenantRecovery environment={environment} snapshot={snapshot} />,
-    );
+    render(<RecoveryHarness environment={environment} snapshot={snapshot} />);
     fireEvent.click(await previewSelected());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "did not match its digest",
@@ -325,9 +369,7 @@ describe("DZDistro recovery bridge v2", () => {
 
   it("rejects a digest-valid plan that omits a proposed change", async () => {
     mockV2({ incompletePlan: true });
-    render(
-      <DZDistroTenantRecovery environment={environment} snapshot={snapshot} />,
-    );
+    render(<RecoveryHarness environment={environment} snapshot={snapshot} />);
     fireEvent.click(await previewSelected());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "does not contain all the proposed changes",
@@ -340,11 +382,11 @@ describe("DZDistro recovery bridge v2", () => {
 
   it("uses REVERSE with the reversal preview and verified digest", async () => {
     const { plan } = mockV2({ mode: "reverse" });
-    render(<DZDistroTenantRecovery environment={environment} />);
-    fireEvent.change(await screen.findByLabelText("Operation ID to reverse"), {
+    render(<RecoveryHarness environment={environment} />);
+    fireEvent.change(await screen.findByLabelText("Operation ID to undo"), {
       target: { value: operationId },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview reversal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview undo" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Load complete plan" }),
     );

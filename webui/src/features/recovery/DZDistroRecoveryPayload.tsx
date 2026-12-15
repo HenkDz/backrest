@@ -17,7 +17,9 @@ import {
   errorText,
   families,
   numericId,
+  recordNames,
   refusal,
+  type Company,
   type Environment,
   type Family,
   type Preview,
@@ -33,19 +35,19 @@ const economicFamilies = [
   "stock_movements",
 ] as const;
 
-export function effectLabel(effect: RecoveryEffect, refusalCodes?: string[]) {
-  if (refusalCodes?.length) return "Refused";
+function effectLabel(effect: RecoveryEffect, refusalCodes?: string[]) {
+  if (refusalCodes?.length) return "Blocked";
   switch (effect) {
     case "recreate":
-      return "Recreate as new";
+      return "Comes back as a new record";
     case "recover":
-      return "Recover";
+      return "Comes back";
     case "compensate":
-      return "Compensate";
+      return "Corrected";
     case "supersede":
-      return "Supersede";
+      return "Replaced";
     case "preserve":
-      return "Preserve";
+      return "Stays as it is";
   }
 }
 
@@ -72,11 +74,13 @@ function JsonContents({ value }: { value: unknown }) {
 export function OriginalRecordReader({
   environment,
   snapshot,
+  company,
 }: {
   environment: Environment;
   snapshot: Snapshot;
+  company?: Company;
 }) {
-  const [tenantId, setTenantId] = useState("");
+  const [tenantId, setTenantId] = useState(company?.tenantId ?? "");
   const [family, setFamily] = useState<Family>("invoices");
   const [id, setId] = useState("");
   const [original, setOriginal] = useState<Awaited<
@@ -136,17 +140,19 @@ export function OriginalRecordReader({
   }
 
   return (
-    <Stack gap={3} borderTopWidth="1px" pt={4}>
-      <Heading size="sm">Original snapshot record</Heading>
+    <Stack gap={3} borderTopWidth="1px" pt={5}>
+      <Heading as="h4" size="sm">
+        Original record from this backup
+      </Heading>
       <Text color="fg.muted" fontSize="sm">
-        View or export the original business record from this snapshot. Exports
-        are for authorized operators to deliver to the tenant.
+        View or export one business record exactly as it was. Exports are for
+        authorized operators to deliver to the company.
       </Text>
       <Box as="form" onSubmit={load}>
         <chakra.fieldset disabled={loading} display="grid" gap={3}>
           <SimpleGrid columns={{ base: 1, md: 3 }} gap={3}>
             <Field.Root>
-              <Field.Label>Original tenant ID</Field.Label>
+              <Field.Label>Original company ID</Field.Label>
               <Input
                 value={tenantId}
                 inputMode="numeric"
@@ -157,7 +163,7 @@ export function OriginalRecordReader({
               />
             </Field.Root>
             <Field.Root>
-              <Field.Label>Original record family</Field.Label>
+              <Field.Label>Original type of record</Field.Label>
               <NativeSelect.Root>
                 <NativeSelect.Field
                   value={family}
@@ -197,8 +203,8 @@ export function OriginalRecordReader({
           </Button>
           {(!numericId.test(tenantId) || !numericId.test(id)) && (
             <Text role="status" color="fg.muted" fontSize="sm">
-              Enter the tenant ID and the record ID, both whole numbers, to view
-              the original.
+              Enter the company ID and the record ID, both whole numbers, to
+              view the original.
             </Text>
           )}
         </chakra.fieldset>
@@ -223,7 +229,10 @@ export function OriginalRecordReader({
       {original && (
         <Stack gap={3} aria-live="polite">
           <Text fontSize="sm" overflowWrap="anywhere">
-            Verified SHA-256 <Code>{original.digest}</Code>
+            Verified SHA-256{" "}
+            <Code overflowWrap="anywhere" whiteSpace="normal">
+              {original.digest}
+            </Code>
           </Text>
           <JsonContents value={original.businessContents} />
           <Button variant="outline" alignSelf="start" onClick={download}>
@@ -257,6 +266,12 @@ export function RecoveryPlanReader({
     },
     [],
   );
+
+  const detailed =
+    plan?.records.filter(
+      (record) => record.posting || record.refusalCodes.length,
+    ) ?? [];
+  const plain = (plan?.records.length ?? 0) - detailed.length;
 
   async function load() {
     if (loading || plan) return;
@@ -306,9 +321,12 @@ export function RecoveryPlanReader({
       {plan && (
         <Stack gap={4}>
           <Text fontSize="sm" overflowWrap="anywhere">
-            Verified plan SHA-256 <Code>{plan.digest}</Code>
+            Verified plan SHA-256{" "}
+            <Code overflowWrap="anywhere" whiteSpace="normal">
+              {plan.digest}
+            </Code>
           </Text>
-          {plan.records.map((record, index) => (
+          {detailed.map((record, index) => (
             <Stack
               key={`${record.family}-${record.id}-${index}`}
               borderWidth="1px"
@@ -317,7 +335,7 @@ export function RecoveryPlanReader({
               gap={3}
             >
               <Heading size="sm">
-                {families[record.family]} #{record.id} ·{" "}
+                {recordNames[record.family]} #{record.id} ·{" "}
                 {effectLabel(record.effect, record.refusalCodes)}
               </Heading>
               {record.refusalCodes.map((code) => (
@@ -358,6 +376,13 @@ export function RecoveryPlanReader({
               )}
             </Stack>
           ))}
+          {plain > 0 && (
+            <Text color="fg.muted" fontSize="sm">
+              {detailed.length > 0
+                ? "The other records listed above have no posting to compare."
+                : "The plan matches the list above. None of these records has a posting to compare."}
+            </Text>
+          )}
         </Stack>
       )}
     </Stack>

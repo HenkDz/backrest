@@ -1,467 +1,332 @@
 import {
-  Badge,
   Box,
   Button,
   Code,
-  Field,
   Flex,
   Heading,
-  Input,
   Link,
-  NativeSelect,
-  SimpleGrid,
   Stack,
   Text,
 } from "@chakra-ui/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link as RouterLink } from "react-router";
 import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
+import { RecoveryHealth } from "./RecoveryHealth";
+import { Details, environmentColor, Problem } from "./RecoveryParts";
+import { AnyBackup, WholeEnvironment } from "./RecoveryTools";
 import {
   at,
-  environments,
-  errorText,
   names,
   request,
-  restoreLabels,
-  snapshotId,
   type BackupStatus,
   type Environment,
-  type Rehearsal,
   type Snapshot,
   type Summary,
 } from "./dzdistroBackupsClient";
 
-function Section({ children }: { children: ReactNode }) {
+function StagingRestoreLink() {
   return (
-    <Stack
-      gap={4}
-      p={{ base: 4, md: 6 }}
-      borderWidth="1px"
-      borderRadius="lg"
-      bg="bg.panel"
-    >
-      {children}
+    <Stack gap={2} borderTopWidth="1px" pt={5}>
+      <Heading as="h4" size="sm">
+        Restore the whole staging database
+      </Heading>
+      <Text color="fg.muted" fontSize="sm">
+        A separate step by step workflow, for staging only.
+      </Text>
+      <Link asChild colorPalette="blue" variant="underline" alignSelf="start">
+        <RouterLink to="/database-restore">Guided staging restore</RouterLink>
+      </Link>
     </Stack>
   );
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function RecordedIds({ latest, restore }: BackupStatus) {
+  const points = [
+    ["Last backup", latest],
+    [
+      "Last passed restore test",
+      restore?.state === "verified" ? restore : null,
+    ],
+  ] as const;
+  if (points.every(([, point]) => !point)) return null;
   return (
-    <Box>
-      <Text as="dt" color="fg.muted" fontSize="sm">
-        {label}
-      </Text>
-      <Box as="dd" fontWeight="medium">
-        {children}
-      </Box>
-    </Box>
-  );
-}
-
-function BackupCard({ name, status }: { name: string; status?: BackupStatus }) {
-  const unavailable = !status || status.unavailable;
-  return (
-    <Section>
-      <Heading size="md">{name}</Heading>
-      <Stack as="dl" gap={3}>
-        <Fact label="Last successful backup">
-          {unavailable ? (
-            "Unavailable"
-          ) : status.latest ? (
-            <>
-              {at(status.latest.time)}
-              <Text
-                fontSize="xs"
-                fontFamily="mono"
-                color="fg.muted"
-                title={status.latest.snapshot}
-              >
-                {status.latest.snapshot.slice(0, 12)}
+    <Stack gap={2} borderTopWidth="1px" pt={5} fontSize="sm">
+      <Heading as="h4" size="sm">
+        Recorded backup IDs
+      </Heading>
+      {points.map(
+        ([label, point]) =>
+          point && (
+            <Box key={label}>
+              <Text color="fg.muted">
+                {label}, {at(point.time)}
               </Text>
-            </>
-          ) : (
-            "No success recorded"
-          )}
-        </Fact>
-        <Fact label="Next backup">
-          {unavailable ? (
-            "Unavailable"
-          ) : status.next ? (
-            <>
-              {at(status.next.time)}
-              {status.next.kind === "first" && " · Initial proof"}
-            </>
-          ) : (
-            "No run scheduled"
-          )}
-        </Fact>
-        <Fact label="Restore status">
-          {unavailable ? (
-            "Unavailable"
-          ) : status.restore?.state === "verified" ? (
-            <>
-              <Badge colorPalette="green">Accepted proof</Badge>
-              <Text fontSize="sm">{at(status.restore.time)}</Text>
-              <Text
-                fontSize="xs"
-                fontFamily="mono"
-                color="fg.muted"
-                title={status.restore.snapshot}
-              >
-                {status.restore.snapshot.slice(0, 12)}
-              </Text>
-            </>
-          ) : status.restore ? (
-            restoreLabels[status.restore.state]
-          ) : (
-            "No accepted proof"
-          )}
-        </Fact>
-      </Stack>
-    </Section>
-  );
-}
-
-function WholeEnvironment({
-  environment,
-  snapshot,
-}: {
-  environment: Environment;
-  snapshot: Snapshot;
-}) {
-  const [report, setReport] = useState<Rehearsal | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  function downloadHandoff(rehearsal: Rehearsal) {
-    const handoff = {
-      environment,
-      rehearsal,
-      coverage: "PostgreSQL archive import and core table counts",
-      cutover: [
-        "Restore the exact snapshot to the retained, isolated recovery target.",
-        "Verify release compatibility, table counts, application readiness, queue and replay state, and required uploads.",
-        "Record the new database and previous durable target. Obtain the owner's cutover authorization.",
-        "Fence writers during the window, switch traffic, and verify readiness. Retain the previous target for rollback.",
-      ],
-    };
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(handoff, null, 2)], {
-        type: "application/json",
-      }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `dzdistro-${environment}-${rehearsal.snapshotId.slice(0, 12)}-handoff.json`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  async function rehearse() {
-    setBusy(true);
-    setError("");
-    setReport(null);
-    try {
-      const result = await request<{ rehearsal: Rehearsal }>({
-        action: "rehearse",
-        environment,
-        snapshotId: snapshot.id,
-      });
-      setReport(result.rehearsal);
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Section>
-      <Heading size="md">Whole-environment PostgreSQL rehearsal</Heading>
-      <Text color="fg.muted">
-        The separate recovery host imports this snapshot into a disposable
-        database. The report covers PostgreSQL import and core table counts.
-        Uploaded files and traffic cutover require separate recovery steps.
-      </Text>
-      <Button
-        alignSelf="start"
-        variant="outline"
-        onClick={() => void rehearse()}
-        loading={busy}
-      >
-        Run separate-host rehearsal
-      </Button>
-      {error && (
-        <Text role="alert" color="fg.error">
-          {error}
-        </Text>
+              <Code fontSize="xs" overflowWrap="anywhere" whiteSpace="normal">
+                {point.snapshot}
+              </Code>
+            </Box>
+          ),
       )}
-      {report && (
-        <Box aria-live="polite">
-          <Badge colorPalette="green">Import verified</Badge>
-          <Text mt={2}>
-            {at(report.verifiedAt)} · {Math.round(report.durationMs / 1000)}{" "}
-            seconds
-          </Text>
-          <SimpleGrid as="dl" mt={3} columns={{ base: 2, md: 4 }} gap={3}>
-            {Object.entries(report.rowCounts).map(([table, count]) => (
-              <Fact label={table.replaceAll("_", " ")} key={table}>
-                {count}
-              </Fact>
-            ))}
-          </SimpleGrid>
-          <Button
-            mt={3}
-            size="sm"
-            variant="outline"
-            onClick={() => downloadHandoff(report)}
-          >
-            Download cutover handoff
-          </Button>
-        </Box>
-      )}
-    </Section>
+    </Stack>
   );
 }
 
 function RecoveryWorkspace({
   environment,
   summary,
+  query,
+  onQuery,
+  onApplying,
 }: {
   environment: Environment;
   summary: Summary;
+  query: string;
+  onQuery: (query: string) => void;
+  onApplying: (applying: boolean) => void;
 }) {
-  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
-  const [selected, setSelected] = useState<Snapshot>();
-  const [lookup, setLookup] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [loaded, setLoaded] = useState(false);
-  // Only backups DZDistro admitted for previews are offered when the panel
-  // configuration lists them. Others stay reachable by full ID for rehearsal.
-  const admittedOnly =
-    summary.tenantAdmissionListed?.includes(environment) ?? false;
-  const listed = admittedOnly
-    ? snapshots.filter((item) => item.tenantEligible)
-    : snapshots;
+  const { recoveryConfigured } = summary;
+  const [all, setAll] = useState<Snapshot[]>([]);
+  const [loading, setLoading] = useState(recoveryConfigured);
+  const [error, setError] = useState<unknown>(null);
+  const [chosen, setChosen] = useState<Snapshot>();
+  const [tool, setTool] = useState<Snapshot>();
+  const [attempt, setAttempt] = useState(0);
 
-  async function load(id?: string) {
-    setError("");
-    setBusy(true);
-    try {
-      const result = await request<{ snapshots: Snapshot[] }>({
-        action: "snapshots",
-        environment,
-        snapshotId: id,
-      });
-      if (id) {
-        if (result.snapshots.length !== 1) {
-          setError("The exact snapshot was not found in this environment.");
-          return;
-        }
-        setSelected(result.snapshots[0]);
-      } else {
-        setSnapshots(result.snapshots);
-        setLoaded(true);
-        setSelected(
-          (current) =>
-            current &&
-            (result.snapshots.find((item) => item.id === current.id) ??
-              current),
+  useEffect(() => {
+    if (!recoveryConfigured) return;
+    const controller = new AbortController();
+    setLoading(true);
+    request<{ snapshots: Snapshot[] }>(
+      { action: "snapshots", environment },
+      controller.signal,
+    )
+      .then(({ snapshots }) => {
+        setError(null);
+        setAll(
+          [...snapshots].sort(
+            (left, right) => Date.parse(right.time) - Date.parse(left.time),
+          ),
         );
-        if (!result.snapshots.length)
-          setError("No snapshots were found in this environment.");
-      }
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(failure);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [environment, recoveryConfigured, attempt]);
 
-  return (
-    <Stack gap={4}>
-      <Section>
-        <Heading size="md">{names[environment]} recovery point</Heading>
-        {summary.recoveryConfigured ? (
-          <>
-            <Flex gap={2} wrap="wrap" align="end">
-              <Field.Root flex="1" minW="12rem">
-                <Field.Label>Recent off-host snapshots</Field.Label>
-                <NativeSelect.Root>
-                  <NativeSelect.Field
-                    value={selected?.id ?? ""}
-                    onChange={(event) => {
-                      setSelected(
-                        listed.find((item) => item.id === event.target.value),
-                      );
-                    }}
-                  >
-                    <option value="">Select a snapshot</option>
-                    {selected &&
-                      !listed.some((item) => item.id === selected.id) && (
-                        <option value={selected.id}>
-                          {at(selected.time)} · {selected.id.slice(0, 12)}
-                        </option>
-                      )}
-                    {listed.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {at(item.time)} · {item.id.slice(0, 12)}
-                      </option>
-                    ))}
-                  </NativeSelect.Field>
-                  <NativeSelect.Indicator />
-                </NativeSelect.Root>
-              </Field.Root>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => void load()}
-              >
-                Load recent backups
-              </Button>
-            </Flex>
-            {admittedOnly && loaded && snapshots.length > 0 && (
-              <Text fontSize="sm" color="fg.muted">
-                {listed.length
-                  ? `Showing ${listed.length} of ${snapshots.length} recent backups: ${listed.length === 1 ? "the one" : "those"} admitted for previews.`
-                  : `None of the ${snapshots.length} recent backups is admitted for previews.`}{" "}
-                Each preview runs against a candidate database built and checked
-                from one backup, so the panel does not offer previews of the
-                others. To rehearse one of them, enter its full snapshot ID
-                below.
-              </Text>
-            )}
-            <Flex gap={2} wrap="wrap" align="end">
-              <Field.Root minW="12rem" flex="1">
-                <Field.Label>Find a snapshot by full ID</Field.Label>
-                <Input
-                  value={lookup}
-                  onChange={(event) => setLookup(event.target.value.trim())}
+  // Only backups DZDistro accepts are offered for previews. The others stay
+  // reachable under Advanced.
+  const usable = all.filter((item) => item.tenantEligible);
+  // The list is the latest word on a chosen backup: it may no longer be usable.
+  const current = chosen && all.find((item) => item.id === chosen.id);
+  const snapshot =
+    chosen && (!current || current.tenantEligible) ? chosen : usable[0];
+  const toolSnapshot = tool ?? snapshot ?? all[0];
+  const tenantConfigured = summary.tenantConfigured.includes(environment);
+  const status = summary.environments[environment];
+  const reload = () => setAttempt((count) => count + 1);
+
+  const advanced = (tools: ReactNode) => (
+    <Box borderTopWidth="1px" pt={4}>
+      <Details label="Advanced" large>
+        <Stack gap={5} pt={4}>
+          {recoveryConfigured ? (
+            <>
+              {error !== null && !tenantConfigured && (
+                <Problem
+                  title="The backups could not be loaded"
+                  error={error}
+                  onRetry={reload}
+                  retrying={loading}
                 />
-              </Field.Root>
-              <Button
-                variant="outline"
-                disabled={busy || !snapshotId.test(lookup)}
-                onClick={() => void load(lookup)}
-              >
-                Find snapshot
-              </Button>
-            </Flex>
-          </>
-        ) : (
-          <Text color="fg.muted">
-            The separate recovery host is awaiting configuration.
-          </Text>
-        )}
-        {selected && (
-          <Text fontSize="sm">
-            Selected snapshot <Code overflowWrap="anywhere">{selected.id}</Code>
-          </Text>
-        )}
-        {busy && <Text role="status">Reading the off-host repository…</Text>}
-        {error && (
-          <Text role="alert" color="fg.error">
-            {error}
-          </Text>
-        )}
-      </Section>
-      {selected && (
-        <WholeEnvironment
-          key={`rehearsal-${selected.id}`}
-          environment={environment}
-          snapshot={selected}
-        />
-      )}
-      {summary.tenantConfigured.includes(environment) && (
-        <DZDistroTenantRecovery
-          key={`tenant-${selected?.id ?? "status"}`}
-          environment={environment}
-          snapshot={selected}
-        />
-      )}
-    </Stack>
+              )}
+              <AnyBackup
+                environment={environment}
+                all={all}
+                value={toolSnapshot}
+                onChange={setTool}
+              />
+              {toolSnapshot && (
+                <WholeEnvironment
+                  key={toolSnapshot.id}
+                  environment={environment}
+                  snapshot={toolSnapshot}
+                />
+              )}
+            </>
+          ) : (
+            <Text color="fg.muted" fontSize="sm">
+              The separate recovery host is not set up yet, so backups cannot be
+              listed or rehearsed.
+            </Text>
+          )}
+          {tools}
+          <StagingRestoreLink />
+          {status && <RecordedIds {...status} />}
+        </Stack>
+      </Details>
+    </Box>
+  );
+
+  if (!tenantConfigured)
+    return (
+      <Stack gap={6}>
+        <Text color="fg.muted">
+          Restoring a single company is not set up for {names[environment]}. The
+          tools for the whole environment are under Advanced.
+        </Text>
+        {advanced(null)}
+      </Stack>
+    );
+  return (
+    <DZDistroTenantRecovery
+      environment={environment}
+      backups={{
+        usable,
+        newerUnusable: Boolean(
+          usable[0] && Date.parse(all[0].time) > Date.parse(usable[0].time),
+        ),
+        loading,
+        error,
+        reload,
+      }}
+      snapshot={snapshot}
+      onSnapshot={setChosen}
+      toolSnapshot={toolSnapshot}
+      query={query}
+      onQuery={onQuery}
+      onApplying={onApplying}
+      advanced={advanced}
+    />
   );
 }
 
 export function DZDistroBackups() {
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [checking, setChecking] = useState(false);
   const [environment, setEnvironment] = useState<Environment>("staging");
+  // Kept when the environment changes, so a name is not typed twice.
+  const [query, setQuery] = useState("");
+  const [applying, setApplying] = useState(false);
+  const poll = useRef(() => {});
   useEffect(() => {
     const controller = new AbortController();
     let inFlight = false;
-    async function poll() {
+    poll.current = async () => {
       if (inFlight) return;
       inFlight = true;
+      setChecking(true);
       try {
         const value = await request<Summary>(undefined, controller.signal);
         setSummary(value);
-        setError("");
+        setError(null);
       } catch (failure) {
-        if (!controller.signal.aborted) {
-          setError(errorText(failure));
-        }
+        if (!controller.signal.aborted) setError(failure);
       } finally {
         inFlight = false;
+        if (!controller.signal.aborted) setChecking(false);
       }
-    }
-    void poll();
-    const interval = window.setInterval(poll, 30000);
+    };
+    poll.current();
+    const interval = window.setInterval(() => poll.current(), 30000);
     return () => {
       controller.abort();
       window.clearInterval(interval);
     };
   }, []);
+  const color = environmentColor[environment];
+  const other = environment === "staging" ? "production" : "staging";
 
   return (
-    <Stack gap={4} maxW="76rem">
-      <Flex gap={2} wrap="wrap" align="center" justify="space-between">
-        <Heading size="lg">DZDistro backups</Heading>
-        <Link asChild colorPalette="blue">
-          <RouterLink to="/database-restore">Guided staging restore</RouterLink>
-        </Link>
+    <Stack gap={5} maxW="60rem">
+      <Flex columnGap={4} wrap="wrap" align="baseline" justify="space-between">
+        <Heading as="h1" size="xl">
+          Restore a company’s data
+        </Heading>
+        {summary?.readAt && error === null && (
+          <Text fontSize="sm" color="fg.muted">
+            Checked {at(summary.readAt)}, Algiers time
+          </Text>
+        )}
       </Flex>
-      {summary?.readAt && !error && (
-        <Text fontSize="sm" color="fg.muted">
-          Checked {at(summary.readAt)} · Africa/Algiers
+      {error !== null && (
+        <Problem
+          title="Backup status could not be read"
+          error={error}
+          onRetry={() => poll.current()}
+          retrying={checking}
+        />
+      )}
+      {!summary && error === null && (
+        <Text role="status" srOnly>
+          Checking backup status…
         </Text>
       )}
-      {error && (
-        <Text role="alert" color="fg.error">
-          {error}
-        </Text>
-      )}
-      {!summary && !error && <Text role="status">Checking backup status…</Text>}
-      <SimpleGrid columns={{ base: 1, md: 2 }} gap={4}>
-        {environments.map((item) => (
-          <BackupCard
-            key={item}
-            name={names[item]}
-            status={error ? undefined : summary?.environments[item]}
+      {(summary || error === null) && (
+        // On a phone the company search comes first.
+        <Box order={{ base: 1, md: 0 }}>
+          <RecoveryHealth
+            statuses={summary?.environments}
+            unavailable={error !== null}
           />
-        ))}
-      </SimpleGrid>
+        </Box>
+      )}
       {summary && (
-        <>
-          <Flex gap={2} role="group" aria-label="Recovery environment">
-            {environments.map((item) => (
-              <Button
-                key={item}
-                aria-pressed={item === environment}
-                variant={item === environment ? "solid" : "outline"}
-                onClick={() => setEnvironment(item)}
-              >
-                {names[item]}
-              </Button>
-            ))}
+        <Box
+          as="section"
+          aria-label={`Restore in ${names[environment]}`}
+          borderWidth="1px"
+          borderColor={`${color}.muted`}
+          borderRadius="lg"
+          bg="bg.panel"
+          overflow="hidden"
+        >
+          <Flex
+            gap={3}
+            px={{ base: 4, md: 6 }}
+            py={3}
+            align="center"
+            justify="space-between"
+            wrap="wrap"
+            bg={`${color}.subtle`}
+            borderBottomWidth="1px"
+            borderColor={`${color}.muted`}
+          >
+            <Box>
+              <Heading as="h2" size="lg" color={`${color}.fg`}>
+                {names[environment]}
+              </Heading>
+              <Text fontSize="sm" color={`${color}.fg`}>
+                {environment === "production"
+                  ? "Live customer data"
+                  : "Not live customer data"}
+              </Text>
+            </Box>
+            <Button
+              size="sm"
+              variant="outline"
+              bg="bg.panel"
+              disabled={applying}
+              onClick={() => setEnvironment(other)}
+            >
+              Switch to {names[other]}
+            </Button>
           </Flex>
-          <RecoveryWorkspace
-            key={environment}
-            environment={environment}
-            summary={summary}
-          />
-        </>
+          <Box p={{ base: 4, md: 6 }}>
+            <RecoveryWorkspace
+              key={environment}
+              environment={environment}
+              summary={summary}
+              query={query}
+              onQuery={setQuery}
+              onApplying={setApplying}
+            />
+          </Box>
+        </Box>
       )}
     </Stack>
   );

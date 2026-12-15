@@ -1,5 +1,5 @@
 import {
-  Badge,
+  Alert,
   Box,
   Button,
   chakra,
@@ -8,52 +8,53 @@ import {
   Flex,
   Heading,
   Input,
-  NativeSelect,
-  SimpleGrid,
+  Skeleton,
   Stack,
-  Table,
   Text,
 } from "@chakra-ui/react";
-import { useEffect, useState, type FormEvent } from "react";
 import {
-  effectLabel,
-  OriginalRecordReader,
-  RecoveryPlanReader,
-} from "./DZDistroRecoveryPayload";
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { OriginalRecordReader } from "./DZDistroRecoveryPayload";
+import { companyLabel, CompanyPicker } from "./DZDistroTenantFinder";
+import { EarlierRestores } from "./EarlierRestores";
 import {
-  at,
-  errorText,
-  families,
+  BackupStep,
+  ModeChoice,
+  RecordList,
+  Step,
+  type Backups,
+  type Mode,
+} from "./RecoveryForm";
+import {
+  Details,
+  EnvironmentBadge,
+  Missing,
+  Problem,
+  Working,
+} from "./RecoveryParts";
+import {
+  OperationResult,
+  PreviewResult,
+  ResultHeading,
+  type LoadedPreview,
+} from "./RecoveryResult";
+import {
   names,
-  numericId,
-  validId,
-  operationId,
-  refusal,
   request,
   type Capabilities,
+  type Company,
   type Environment,
-  type Family,
   type Operation,
   type Preview,
   type Selection,
   type Snapshot,
 } from "./dzdistroBackupsClient";
 import { sha256Hex } from "./dzdistroPayloadClient";
-import { TenantFinder } from "./DZDistroTenantFinder";
-
-// A disabled button always says what is missing.
-function Missing({ children }: { children: string }) {
-  return children ? (
-    <Text role="status" color="fg.muted" fontSize="sm">
-      {children}
-    </Text>
-  ) : null;
-}
-
-type LoadedPreview = Preview & {
-  bridgeVersion: Capabilities["version"];
-  confirmationPhrase: string | null;
-};
 
 async function confirmationForPreview(
   preview: Preview,
@@ -83,33 +84,68 @@ async function confirmationForPreview(
     : null;
 }
 
+const confirmText = {
+  selective: {
+    title: "Confirm restoring the selected records",
+    button: "Restore these records",
+  },
+  rollback: {
+    title: "Confirm restoring everything for this company",
+    button: "Restore everything for this company",
+  },
+  reverse: {
+    title: "Confirm undoing this restore",
+    button: "Undo this restore",
+  },
+};
+
 export function DZDistroTenantRecovery({
   environment,
+  backups,
   snapshot,
+  onSnapshot,
+  toolSnapshot = snapshot,
+  query,
+  onQuery,
+  onApplying,
+  advanced,
 }: {
   environment: Environment;
+  backups: Backups;
   snapshot?: Snapshot;
+  onSnapshot: (snapshot?: Snapshot) => void;
+  // The backup the Advanced tools act on. It need not be usable for previews.
+  toolSnapshot?: Snapshot;
+  query: string;
+  onQuery: (query: string) => void;
+  onApplying?: (applying: boolean) => void;
+  advanced: (tools: ReactNode) => ReactNode;
 }) {
   const [capability, setCapability] = useState<Capabilities | null>(null);
-  const [capabilityError, setCapabilityError] = useState("");
-  const [mode, setMode] = useState<"selective" | "rollback">("selective");
-  const [tenantId, setTenantId] = useState("");
-  const [company, setCompany] = useState("");
+  const [capabilityError, setCapabilityError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [mode, setMode] = useState<Mode>("selective");
+  const [company, setCompany] = useState<Company>();
   const [records, setRecords] = useState<Selection[]>([]);
-  const [family, setFamily] = useState<Family>("orders");
-  const [recordId, setRecordId] = useState("");
-  const [preview, setPreview] = useState<LoadedPreview | null>(null);
+  const [loadedPreview, setPreview] = useState<LoadedPreview | null>(null);
   const [verifiedPlanDigest, setVerifiedPlanDigest] = useState("");
-  const [statusId, setStatusId] = useState("");
-  const [statusBy, setStatusBy] = useState<"previewId" | "operationId">(
-    "previewId",
-  );
-  const [originalOperation, setOriginalOperation] = useState("");
   const [operation, setOperation] = useState<Operation | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"" | "preview" | "apply" | "status">("");
+  const [error, setError] = useState<unknown>(null);
+  const [unknownOutcome, setUnknownOutcome] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  // A preview only stands for the backup it was made from. Reloading the list
+  // can change the selected backup.
+  const preview =
+    loadedPreview &&
+    (submitted ||
+      loadedPreview.mode === "reverse" ||
+      loadedPreview.snapshotId === snapshot?.id)
+      ? loadedPreview
+      : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,30 +153,35 @@ export function DZDistroTenantRecovery({
       { action: "capabilities", environment },
       controller.signal,
     )
-      .then((value) => {
-        setCapability(value);
-        if (value.families.length) setFamily(value.families[0]);
-      })
+      .then(setCapability)
       .catch((failure) => {
-        if (!controller.signal.aborted) setCapabilityError(errorText(failure));
+        if (!controller.signal.aborted) setCapabilityError(failure);
       });
     return () => controller.abort();
-  }, [environment]);
+  }, [environment, attempt]);
+
+  // The result opens below the form, so take the reader to it.
+  const resultKey =
+    preview && `${preview.id} ${operation?.id} ${operation?.state}`;
+  useEffect(() => {
+    if (resultKey) heading.current?.focus();
+  }, [resultKey]);
 
   function clearPreview() {
     setPreview(null);
+    setOperation(null);
     setVerifiedPlanDigest("");
     setConfirmation("");
     setSubmitted(false);
+    setError(null);
+    setUnknownOutcome(false);
   }
 
-  async function readPreview(reverse: boolean) {
-    const source = snapshot;
-    if (!reverse && !source?.tenantEligible) return;
-    setBusy(true);
-    setError("");
+  async function readPreview(originalOperation?: string) {
+    const reverse = originalOperation !== undefined;
+    if (busy || (!reverse && (!snapshot?.tenantEligible || !company))) return;
+    setBusy("preview");
     clearPreview();
-    setOperation(null);
     try {
       const result = await request<{
         preview: Preview;
@@ -156,8 +197,8 @@ export function DZDistroTenantRecovery({
               action: "preview",
               environment,
               mode,
-              tenantId,
-              snapshotId: source?.id,
+              tenantId: company?.tenantId,
+              snapshotId: snapshot?.id,
               selection: mode === "selective" ? records : [],
             },
       );
@@ -169,7 +210,7 @@ export function DZDistroTenantRecovery({
       const confirmationPhrase = result.preview.ready
         ? await confirmationForPreview(result.preview, result.version).catch(
             (failure) => {
-              setError(errorText(failure));
+              setError(failure);
               return null;
             },
           )
@@ -178,49 +219,33 @@ export function DZDistroTenantRecovery({
         ...result.preview,
         bridgeVersion: result.version,
         confirmationPhrase,
+        backupTime: reverse ? undefined : snapshot?.time,
+        company:
+          company?.tenantId === result.preview.tenantId
+            ? company
+            : { tenantId: result.preview.tenantId },
       });
-      setStatusBy("previewId");
-      setStatusId(result.preview.id);
     } catch (failure) {
-      setError(errorText(failure));
+      setError(failure);
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function checkStatus(id: string) {
-    setBusy(true);
-    setError("");
-    setOperation(null);
-    try {
-      const result = await request<{ operation?: Operation | null }>({
-        action: "status",
-        environment,
-        [statusBy]: id,
-      });
-      setOperation(result.operation ?? null);
-      if (!result.operation)
-        setError("The worker has no recorded operation for this ID.");
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
 
   const phrase = preview?.confirmationPhrase;
-  const applyAvailable =
-    preview?.ready &&
-    Date.parse(preview.expiresAt) > Date.now() &&
-    (preview.mode === "reverse"
+  const switchedOn =
+    preview?.mode === "reverse"
       ? capability?.reverseEnabled
-      : capability?.applyEnabled);
+      : capability?.applyEnabled;
+  const applyAvailable =
+    preview?.ready && Date.parse(preview.expiresAt) > Date.now() && switchedOn;
   const planVerified = Boolean(
     preview &&
     (preview.bridgeVersion === 1 ||
       (preview.planDigest && preview.planDigest === verifiedPlanDigest)),
   );
   const canApply = applyAvailable && planVerified && Boolean(phrase);
+
   async function apply(event: FormEvent) {
     event.preventDefault();
     if (
@@ -233,8 +258,9 @@ export function DZDistroTenantRecovery({
     )
       return;
     setSubmitted(true);
-    setBusy(true);
-    setError("");
+    setBusy("apply");
+    onApplying?.(true);
+    setError(null);
     setOperation(null);
     try {
       const result = await request<{
@@ -258,298 +284,305 @@ export function DZDistroTenantRecovery({
       setOperation(result.operation);
       setConfirmation("");
     } catch (failure) {
-      setError(
-        `${errorText(failure)} Check the preview ID under operation status before submitting again.`,
-      );
+      setError(failure);
+      setUnknownOutcome(true);
     } finally {
-      setBusy(false);
+      setBusy("");
+      onApplying?.(false);
     }
   }
 
-  const canPreview = Boolean(
-    snapshot?.tenantEligible && capability?.previewEnabled,
-  );
-  const canSearch = capability?.tenantSearchEnabled === true;
-  const typedTenant = tenantId.trim();
-  const previewMissing = !typedTenant
-    ? canSearch
-      ? "Find the company above, or enter its numeric tenant ID, to continue."
-      : "Enter the numeric tenant ID to continue."
-    : !numericId.test(tenantId)
-      ? `“${typedTenant}” is not a tenant ID. A tenant ID is a whole number, such as 42. ${
-          canSearch
-            ? "Use the search above to find the company by name, email or phone."
-            : "A company name cannot be entered here."
-        }`
-      : !validId(tenantId)
-        ? "This number is larger than any tenant ID."
+  async function checkOutcome() {
+    if (!preview || busy) return;
+    setBusy("status");
+    try {
+      const result = await request<{ operation?: Operation | null }>({
+        action: "status",
+        environment,
+        previewId: preview.id,
+      });
+      setOperation(result.operation ?? null);
+      setUnknownOutcome(!result.operation);
+      setError(
+        result.operation
+          ? null
+          : "DZDistro has no record of this restore starting.",
+      );
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const previewMissing = !capability?.previewEnabled
+    ? `Previews are switched off for ${names[environment]}.`
+    : !company
+      ? "Find the company first."
+      : !snapshot?.tenantEligible
+        ? "This needs a backup that is ready for previews."
         : mode === "selective" && records.length === 0
-          ? "Add at least one record to recover, or choose “Roll back one tenant”."
+          ? "Add at least one record, or choose everything for this company."
           : "";
-  const recordMissing = !capability?.families.includes(family)
-    ? "The recovery bridge does not offer this record family."
-    : !recordId.trim()
-      ? "Enter a record ID to add it."
-      : !validId(recordId)
-        ? "A record ID is a whole number no larger than 9223372036854775807."
-        : records.length >= 100
-          ? "A preview takes at most 100 records."
-          : records.some(
-                (record) => record.family === family && record.id === recordId,
-              )
-            ? "This record is already in the list."
-            : "";
-  return (
-    <Stack
-      gap={4}
-      p={{ base: 4, md: 6 }}
-      borderWidth="1px"
-      borderRadius="lg"
-      bg="bg.panel"
-    >
-      <Heading size="md">Tenant recovery · {names[environment]}</Heading>
-      {!capability && !capabilityError && (
-        <Text role="status">Checking DZDistro recovery capabilities…</Text>
+  const result = preview && (
+    <PreviewResult
+      environment={environment}
+      preview={preview}
+      originalEnabled={capability?.originalEnabled}
+      switchedOn={switchedOn === true}
+      submitted={submitted}
+      onVerified={setVerifiedPlanDigest}
+    />
+  );
+
+  const form = capability && (
+    <chakra.fieldset disabled={busy !== ""} display="grid" gap={7} minW={0}>
+      {!capability.previewEnabled && (
+        <Alert.Root status="warning">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>
+              Previews are switched off for {names[environment]}
+            </Alert.Title>
+            <Alert.Description>
+              DZDistro must switch them on before a company can be restored.
+            </Alert.Description>
+          </Alert.Content>
+        </Alert.Root>
       )}
-      {capabilityError && (
-        <Text role="alert" color="fg.error">
-          {capabilityError}
-        </Text>
-      )}
-      {snapshot && !snapshot.tenantEligible && (
-        <Text color="fg.muted">
-          Tenant recovery requires a snapshot taken after the tenant identity
-          migration, verified for this environment and admitted by DZDistro for
-          previews. This snapshot remains available for PostgreSQL rehearsal
-          {capability?.originalEnabled && " and original record export"}.
-        </Text>
-      )}
-      {capability && !capability.previewEnabled && (
-        <Text color="fg.muted">DZDistro previews are currently disabled.</Text>
-      )}
-      {snapshot && capability?.version === 2 && capability.originalEnabled && (
-        <OriginalRecordReader
-          key={snapshot.id}
+      <Step number={1} title="Which company?">
+        <CompanyPicker
           environment={environment}
-          snapshot={snapshot}
+          canSearch={capability.tenantSearchEnabled === true}
+          company={company}
+          onChange={(next) => {
+            clearPreview();
+            // Record IDs belong to one company.
+            setRecords([]);
+            setCompany(next);
+          }}
+          query={query}
+          onQuery={onQuery}
         />
-      )}
-      {canPreview && (
-        <chakra.fieldset display="grid" gap={3} disabled={busy}>
-          {canSearch && (
-            <TenantFinder
-              environment={environment}
-              onPick={(tenant) => {
-                setTenantId(tenant.tenantId);
-                setCompany(tenant.name);
-                clearPreview();
-              }}
-            />
-          )}
-          <SimpleGrid columns={{ base: 1, md: 2 }} gap={3}>
-            <Field.Root invalid={Boolean(typedTenant) && !validId(tenantId)}>
-              <Field.Label>Tenant ID</Field.Label>
-              <Input
-                inputMode="numeric"
-                value={tenantId}
-                onChange={(event) => {
-                  setTenantId(event.target.value.trim());
-                  setCompany("");
-                  clearPreview();
-                }}
-              />
-              {company && (
-                <Field.HelperText>Selected company: {company}</Field.HelperText>
-              )}
-            </Field.Root>
-            <Field.Root>
-              <Field.Label>Recovery mode</Field.Label>
-              <NativeSelect.Root>
-                <NativeSelect.Field
-                  value={mode}
-                  onChange={(event) => {
-                    setMode(
-                      event.target.value === "rollback"
-                        ? "rollback"
-                        : "selective",
-                    );
-                    clearPreview();
-                  }}
-                >
-                  <option value="selective">Recover selected records</option>
-                  <option value="rollback">Roll back one tenant</option>
-                </NativeSelect.Field>
-                <NativeSelect.Indicator />
-              </NativeSelect.Root>
-            </Field.Root>
-          </SimpleGrid>
-          {mode === "selective" && (
-            <>
-              <Text color="fg.muted" fontSize="sm">
-                Supply the record IDs to recover. DZDistro checks the selected
-                records and their dependencies against current data.
-              </Text>
-              {capability?.version === 2 &&
-                Boolean(capability.recreateFamilies?.length) && (
-                  <Text color="fg.muted" fontSize="sm">
-                    Missing confirmed records can be proposed as new linked
-                    postings for{" "}
-                    {capability.recreateFamilies
-                      ?.map((item) => families[item].toLowerCase())
-                      .join(", ")}
-                    .
-                  </Text>
-                )}
-              <Flex gap={2} align="end" flexWrap="wrap">
-                <Field.Root flex="1" minW="10rem">
-                  <Field.Label>Record family</Field.Label>
-                  <NativeSelect.Root>
-                    <NativeSelect.Field
-                      value={family}
-                      onChange={(event) =>
-                        setFamily(event.target.value as Family)
-                      }
-                    >
-                      {capability?.families.map((item) => (
-                        <option key={item} value={item}>
-                          {families[item]}
-                        </option>
-                      ))}
-                    </NativeSelect.Field>
-                    <NativeSelect.Indicator />
-                  </NativeSelect.Root>
-                </Field.Root>
-                <Field.Root flex="1" minW="8rem">
-                  <Field.Label>Record ID</Field.Label>
-                  <Input
-                    inputMode="numeric"
-                    value={recordId}
-                    onChange={(event) => setRecordId(event.target.value.trim())}
-                  />
-                </Field.Root>
-                <Button
-                  variant="outline"
-                  disabled={recordMissing !== ""}
-                  onClick={() => {
-                    setRecords([...records, { family, id: recordId }]);
-                    setRecordId("");
-                    clearPreview();
-                  }}
-                >
-                  Add record
-                </Button>
-              </Flex>
-              <Missing>{recordMissing}</Missing>
-              {records.length > 0 && (
-                <Flex gap={2} wrap="wrap">
-                  {records.map((record, index) => (
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      key={`${record.family}-${record.id}`}
-                      aria-label={`Remove ${families[record.family]} ${record.id}`}
-                      onClick={() => {
-                        setRecords(records.filter((_, i) => i !== index));
-                        clearPreview();
-                      }}
-                    >
-                      {families[record.family]} #{record.id} ×
-                    </Button>
-                  ))}
-                </Flex>
-              )}
-            </>
-          )}
-          <Button
-            alignSelf="start"
-            variant="outline"
-            disabled={previewMissing !== ""}
-            onClick={() => void readPreview(false)}
-          >
-            Preview{" "}
-            {mode === "selective" ? "selected records" : "tenant rollback"}
-          </Button>
+      </Step>
+      <Step number={2} title="From which backup?">
+        <BackupStep
+          environment={environment}
+          backups={backups}
+          snapshot={snapshot}
+          onChange={(next) => {
+            clearPreview();
+            onSnapshot(next);
+          }}
+        />
+      </Step>
+      <Step number={3} title="What should come back?">
+        <ModeChoice
+          mode={mode}
+          disabled={busy !== ""}
+          onChange={(next) => {
+            clearPreview();
+            setMode(next);
+          }}
+        />
+        {mode === "selective" && (
+          <RecordList
+            available={capability.families}
+            recreatable={
+              capability.version === 2 ? capability.recreateFamilies : undefined
+            }
+            records={records}
+            onChange={(next) => {
+              clearPreview();
+              setRecords(next);
+            }}
+          />
+        )}
+      </Step>
+      <Flex gap={3} align="center" wrap="wrap">
+        <Button
+          size="lg"
+          w={{ base: "full", sm: "auto" }}
+          disabled={previewMissing !== ""}
+          loading={busy === "preview"}
+          loadingText="Previewing…"
+          onClick={() => void readPreview()}
+        >
+          Preview in {names[environment]}
+        </Button>
+        {previewMissing ? (
           <Missing>{previewMissing}</Missing>
+        ) : (
+          <Text color="fg.muted" fontSize="sm">
+            A preview changes nothing.
+          </Text>
+        )}
+      </Flex>
+      {busy === "preview" && (
+        <Working timed>
+          DZDistro is comparing the backup with today’s data. This can take a
+          few minutes. Nothing is being changed.
+        </Working>
+      )}
+    </chakra.fieldset>
+  );
+
+  const tools = (
+    <>
+      {toolSnapshot?.tenantEligible && toolSnapshot.id !== snapshot?.id && (
+        <Button
+          variant="outline"
+          alignSelf="start"
+          disabled={busy !== ""}
+          onClick={() => {
+            clearPreview();
+            onSnapshot(toolSnapshot);
+          }}
+        >
+          Use this backup for the preview
+        </Button>
+      )}
+      {toolSnapshot &&
+        capability?.version === 2 &&
+        capability.originalEnabled && (
+          <OriginalRecordReader
+            key={`${toolSnapshot.id}-${company?.tenantId}`}
+            environment={environment}
+            snapshot={toolSnapshot}
+            company={company}
+          />
+        )}
+      {capability && (
+        <chakra.fieldset
+          disabled={busy !== ""}
+          minW={0}
+          borderTopWidth="1px"
+          pt={5}
+        >
+          <EarlierRestores
+            environment={environment}
+            capability={capability}
+            onReverse={(id) => void readPreview(id)}
+          />
         </chakra.fieldset>
       )}
-      {preview && (
-        <Stack gap={3} borderTopWidth="1px" pt={4}>
-          <Flex justify="space-between" gap={2} wrap="wrap" align="center">
-            <Heading size="sm">Preview for tenant {preview.tenantId}</Heading>
-            <Badge colorPalette={preview.ready ? "green" : "orange"}>
-              {preview.ready ? "Ready" : "Blocked"}
-            </Badge>
-          </Flex>
-          <Text fontSize="sm">
-            Snapshot <Code overflowWrap="anywhere">{preview.snapshotId}</Code>
-          </Text>
-          <Text fontSize="sm">
-            Preview ID <Code>{preview.id}</Code> · Expires{" "}
-            {at(preview.expiresAt)}
-          </Text>
-          <Text fontSize="sm">
-            Mode{" "}
-            {preview.mode === "reverse"
-              ? "Reversal"
-              : preview.mode === "rollback"
-                ? "Tenant rollback"
-                : "Selected record recovery"}
-          </Text>
-          {preview.blockers.map((code) => (
-            <Text key={code} color="fg.error">
-              {refusal(code)}
+    </>
+  );
+
+  return (
+    <Stack gap={7}>
+      {form}
+      {!capability &&
+        (capabilityError !== null ? (
+          <Problem
+            title={`Can’t reach ${names[environment]} right now`}
+            error={capabilityError}
+            onRetry={() => {
+              setCapabilityError(null);
+              setAttempt(attempt + 1);
+            }}
+          />
+        ) : (
+          <Stack gap={3}>
+            <Skeleton h="11" aria-hidden />
+            <Text role="status" color="fg.muted" fontSize="sm">
+              Connecting to DZDistro {names[environment].toLowerCase()}…
             </Text>
-          ))}
-          {preview.changes.length > 0 && (
-            <Table.ScrollArea borderWidth="1px" borderRadius="md">
-              <Table.Root size="sm">
-                <Table.Header>
-                  <Table.Row>
-                    <Table.ColumnHeader>Record family</Table.ColumnHeader>
-                    <Table.ColumnHeader>Record ID</Table.ColumnHeader>
-                    <Table.ColumnHeader>Proposed effect</Table.ColumnHeader>
-                  </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                  {preview.changes.map((change, index) => (
-                    <Table.Row key={index}>
-                      <Table.Cell>{families[change.family]}</Table.Cell>
-                      <Table.Cell>{change.id}</Table.Cell>
-                      <Table.Cell>
-                        {effectLabel(change.effect, change.refusalCodes)}
-                        {change.refusalCodes?.map((code) => (
-                          <Text key={code} color="fg.error" fontSize="sm">
-                            {refusal(code)}
-                          </Text>
-                        ))}
-                      </Table.Cell>
-                    </Table.Row>
-                  ))}
-                </Table.Body>
-              </Table.Root>
-            </Table.ScrollArea>
+          </Stack>
+        ))}
+      {(preview || error !== null) && (
+        <Stack gap={4} borderTopWidth="1px" pt={6}>
+          {preview && (
+            <ResultHeading ref={heading} environment={environment}>
+              {submitted
+                ? busy === "apply"
+                  ? "In progress"
+                  : "What happened"
+                : preview.mode === "reverse"
+                  ? "What undoing would change"
+                  : "What would come back"}
+            </ResultHeading>
           )}
-          {preview.bridgeVersion === 2 && preview.planDigest && (
-            <RecoveryPlanReader
-              key={preview.id}
-              environment={environment}
-              preview={preview}
-              onVerified={setVerifiedPlanDigest}
+          {error !== null && (
+            <Problem
+              title={
+                unknownOutcome
+                  ? "It is not certain what happened. Check before trying again."
+                  : preview
+                    ? undefined
+                    : "No preview was made"
+              }
+              error={error}
+              onRetry={unknownOutcome ? () => void checkOutcome() : undefined}
+              retryLabel="Check what happened"
+              retrying={busy === "status"}
             />
           )}
-          {applyAvailable && !planVerified && (
+          {preview && operation && (
+            <OperationResult
+              environment={environment}
+              operation={operation}
+              company={preview.company}
+              onReverse={
+                operation.state === "applied" && capability?.reverseEnabled
+                  ? () => void readPreview(operation.id)
+                  : undefined
+              }
+            />
+          )}
+          {operation?.state === "running" && (
+            <Button
+              variant="outline"
+              alignSelf="start"
+              loading={busy === "status"}
+              onClick={() => void checkOutcome()}
+            >
+              Check again
+            </Button>
+          )}
+          {submitted ? (
+            <Details label="The preview this was based on">
+              <Box pt={2}>{result}</Box>
+            </Details>
+          ) : (
+            result
+          )}
+          {preview?.ready && switchedOn && !submitted && !applyAvailable && (
             <Text color="fg.muted">
-              Load and verify the complete plan to enable confirmation.
+              This preview has expired. Preview it again.
             </Text>
           )}
-          {preview.ready && !applyAvailable && (
+          {applyAvailable && !submitted && !planVerified && (
             <Text color="fg.muted">
-              Apply is disabled or this preview has expired.
+              To go ahead, load the complete plan and check it first. The
+              confirmation opens after that.
             </Text>
           )}
-          {canApply && !submitted && (
-            <Box as="form" onSubmit={apply}>
+          {preview && canApply && !submitted && (
+            <Box
+              as="form"
+              onSubmit={apply}
+              borderWidth="1px"
+              borderColor="border.error"
+              borderRadius="md"
+              p={4}
+            >
               <Stack gap={3}>
+                <Flex gap={2} align="center" wrap="wrap">
+                  <Heading as="h4" size="sm">
+                    {confirmText[preview.mode].title}
+                  </Heading>
+                  <EnvironmentBadge environment={environment} />
+                </Flex>
+                <Text>
+                  This changes the {names[environment].toLowerCase()} data of{" "}
+                  <chakra.span fontWeight="semibold">
+                    {companyLabel(preview.company)}
+                  </chakra.span>
+                  {preview.mode === "rollback" &&
+                    " and replaces work done since the backup"}
+                  .
+                </Text>
                 <Field.Root>
                   <Field.Label>Type the exact confirmation</Field.Label>
                   <Code overflowWrap="anywhere" whiteSpace="normal">
@@ -557,6 +590,9 @@ export function DZDistroTenantRecovery({
                   </Code>
                   <Input
                     autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    fontFamily="mono"
                     value={confirmation}
                     onChange={(event) => setConfirmation(event.target.value)}
                   />
@@ -565,174 +601,26 @@ export function DZDistroTenantRecovery({
                   type="submit"
                   alignSelf="start"
                   colorPalette="red"
-                  variant="solid"
-                  disabled={confirmation !== phrase || busy}
+                  h="auto"
+                  minH={10}
+                  py={2}
+                  whiteSpace="normal"
+                  disabled={confirmation !== phrase || busy !== ""}
                 >
-                  {preview.mode === "reverse"
-                    ? "Reverse operation"
-                    : preview.mode === "rollback"
-                      ? "Roll back this tenant"
-                      : "Recover these records"}
+                  {confirmText[preview.mode].button} in {names[environment]}
                 </Button>
               </Stack>
             </Box>
           )}
+          {busy === "apply" && (
+            <Working timed>
+              DZDistro is changing the {names[environment].toLowerCase()} data.
+              Keep this page open.
+            </Working>
+          )}
         </Stack>
       )}
-      {capability && (
-        <chakra.fieldset
-          display="grid"
-          gap={3}
-          disabled={busy}
-          borderTopWidth="1px"
-          pt={4}
-        >
-          <Flex gap={2} wrap="wrap" align="end">
-            {capability.version === 2 && (
-              <Field.Root minW="10rem" flex="1">
-                <Field.Label>Look up status by</Field.Label>
-                <NativeSelect.Root>
-                  <NativeSelect.Field
-                    value={statusBy}
-                    onChange={(event) => {
-                      setStatusBy(
-                        event.target.value === "operationId"
-                          ? "operationId"
-                          : "previewId",
-                      );
-                      setStatusId("");
-                    }}
-                  >
-                    <option value="previewId">Preview ID</option>
-                    <option value="operationId">Operation ID</option>
-                  </NativeSelect.Field>
-                  <NativeSelect.Indicator />
-                </NativeSelect.Root>
-              </Field.Root>
-            )}
-            <Field.Root minW="12rem" flex="1">
-              <Field.Label>
-                {statusBy === "operationId"
-                  ? "Operation ID for status"
-                  : "Preview ID for operation status"}
-              </Field.Label>
-              <Input
-                value={statusId}
-                onChange={(event) => setStatusId(event.target.value)}
-              />
-            </Field.Root>
-            <Button
-              variant="outline"
-              disabled={!operationId.test(statusId)}
-              onClick={() => void checkStatus(statusId)}
-            >
-              Check status
-            </Button>
-          </Flex>
-          <Missing>
-            {operationId.test(statusId)
-              ? ""
-              : statusId.trim()
-                ? "A preview or operation ID is 32 characters of 0–9 and a–f."
-                : "Enter a preview or operation ID to check its status."}
-          </Missing>
-          {operation && (
-            <Box aria-live="polite">
-              <Text>
-                <Badge textTransform="capitalize">{operation.state}</Badge>{" "}
-                Tenant {operation.tenantId} · <Code>{operation.id}</Code>
-              </Text>
-              {operation.code && (
-                <Text color="fg.error">{refusal(operation.code)}</Text>
-              )}
-              {operation.replacements && operation.replacements.length > 0 && (
-                <Table.ScrollArea borderWidth="1px" borderRadius="md" mt={3}>
-                  <Table.Root size="sm">
-                    <Table.Header>
-                      <Table.Row>
-                        <Table.ColumnHeader>Original record</Table.ColumnHeader>
-                        <Table.ColumnHeader>
-                          New linked posting
-                        </Table.ColumnHeader>
-                      </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                      {operation.replacements.map((replacement) => (
-                        <Table.Row
-                          key={`${replacement.family}-${replacement.id}`}
-                        >
-                          <Table.Cell>
-                            {families[replacement.family]} #{replacement.id}
-                          </Table.Cell>
-                          <Table.Cell>
-                            <Code>
-                              {replacement.replacementNumber ??
-                                replacement.replacementId}
-                            </Code>
-                            {replacement.replacementNumber !== null && (
-                              <Text fontSize="xs" color="fg.muted">
-                                Record ID {replacement.replacementId}
-                              </Text>
-                            )}
-                          </Table.Cell>
-                        </Table.Row>
-                      ))}
-                    </Table.Body>
-                  </Table.Root>
-                </Table.ScrollArea>
-              )}
-              {operation.state === "applied" && capability.reverseEnabled && (
-                <Button
-                  size="xs"
-                  variant="plain"
-                  onClick={() => {
-                    setOriginalOperation(operation.id);
-                    clearPreview();
-                  }}
-                >
-                  Use this operation for reversal
-                </Button>
-              )}
-            </Box>
-          )}
-          {capability.reverseEnabled && (
-            <Flex gap={2} wrap="wrap" align="end">
-              <Field.Root minW="12rem" flex="1">
-                <Field.Label>Operation ID to reverse</Field.Label>
-                <Input
-                  value={originalOperation}
-                  onChange={(event) => {
-                    setOriginalOperation(event.target.value);
-                    clearPreview();
-                  }}
-                />
-              </Field.Root>
-              <Button
-                variant="outline"
-                disabled={!operationId.test(originalOperation)}
-                onClick={() => void readPreview(true)}
-              >
-                Preview reversal
-              </Button>
-            </Flex>
-          )}
-          {capability.reverseEnabled && (
-            <Missing>
-              {operationId.test(originalOperation)
-                ? ""
-                : originalOperation.trim()
-                  ? "An operation ID is 32 characters of 0–9 and a–f."
-                  : "Enter the ID of the applied operation to preview its reversal."}
-            </Missing>
-          )}
-        </chakra.fieldset>
-      )}
-      {busy && <Text role="status">Waiting for DZDistro recovery…</Text>}
-      {error && (
-        <Text role="alert" color="fg.error">
-          {error}
-        </Text>
-      )}
+      {advanced(tools)}
     </Stack>
   );
 }
