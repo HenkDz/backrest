@@ -26,7 +26,7 @@ With a version 2 bridge, **Original record from this backup**, under Advanced, o
 
 Version 2 can propose the recreation of a missing confirmed order, invoice, paired payment or stock movement as a new linked posting. Load the complete plan to review the original, replacement, and projected effects. The panel verifies the complete payload against the preview digest before enabling confirmation. After apply, the operation receipt shows the new document number or operation reference.
 
-Keep the preview ID until the operation settles. If a request disconnects, use **Check what happened** in the result, or **Check status** under Advanced with that ID and the same environment. Reconcile a held operation with the audit and the fence owner before attempting any further recovery. Use the recorded operation ID to request a reversal preview where eligible. The original operation and reversal have separate approval and audit records.
+Keep the preview ID until the operation settles. If a request disconnects, use **Check what happened** in the result, or **Check status** under Advanced with that ID and the same environment. The page keeps an unknown or running restore and its preview ID on screen, and holds back any other restore in that environment, until the outcome is known or you dismiss it. Leaving or reloading the page clears it, so note the ID first. Reconcile a held operation with the audit and the fence owner before attempting any further recovery. Use the recorded operation ID to request a reversal preview where eligible. The original operation and reversal have separate approval and audit records.
 
 ### Rehearse or recover a whole environment
 

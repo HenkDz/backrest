@@ -30,26 +30,26 @@ import {
   type Backups,
   type Mode,
 } from "./RecoveryForm";
+import { EnvironmentBadge, Missing, Problem, Working } from "./RecoveryParts";
 import {
-  Details,
-  EnvironmentBadge,
-  Missing,
-  Problem,
-  Working,
-} from "./RecoveryParts";
-import {
-  OperationResult,
   PreviewResult,
   ResultHeading,
   type LoadedPreview,
 } from "./RecoveryResult";
+import {
+  operationFor,
+  RestoreOutcome,
+  unsettled,
+  type OnRestore,
+  type OperationReply,
+  type Restore,
+} from "./RestoreOutcome";
 import {
   names,
   request,
   type Capabilities,
   type Company,
   type Environment,
-  type Operation,
   type Preview,
   type Selection,
   type Snapshot,
@@ -107,6 +107,8 @@ export function DZDistroTenantRecovery({
   toolSnapshot = snapshot,
   query,
   onQuery,
+  restore,
+  onRestore,
   onApplying,
   advanced,
 }: {
@@ -118,6 +120,9 @@ export function DZDistroTenantRecovery({
   toolSnapshot?: Snapshot;
   query: string;
   onQuery: (query: string) => void;
+  // Kept outside this form, so an open outcome outlives every change to it.
+  restore: Restore | null;
+  onRestore: OnRestore;
   onApplying?: (applying: boolean) => void;
   advanced: (tools: ReactNode) => ReactNode;
 }) {
@@ -129,23 +134,31 @@ export function DZDistroTenantRecovery({
   const [records, setRecords] = useState<Selection[]>([]);
   const [loadedPreview, setPreview] = useState<LoadedPreview | null>(null);
   const [verifiedPlanDigest, setVerifiedPlanDigest] = useState("");
-  const [operation, setOperation] = useState<Operation | null>(null);
   const [confirmation, setConfirmation] = useState("");
-  const [submitted, setSubmitted] = useState(false);
-  const [busy, setBusy] = useState<"" | "preview" | "apply" | "status">("");
-  const [error, setError] = useState<unknown>(null);
-  const [unknownOutcome, setUnknownOutcome] = useState(false);
+  const [busy, setBusy] = useState<"" | "preview" | "apply">("");
+  const [checking, setChecking] = useState(false);
+  const [problem, setProblem] = useState<{
+    title?: string;
+    error: unknown;
+  } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   // A preview only stands for the backup it was made from. Reloading the list
-  // can change the selected backup.
-  const preview =
-    loadedPreview &&
-    (submitted ||
-      loadedPreview.mode === "reverse" ||
-      loadedPreview.snapshotId === snapshot?.id)
-      ? loadedPreview
-      : null;
+  // can take the selected backup away.
+  const outdated =
+    loadedPreview !== null &&
+    loadedPreview.mode !== "reverse" &&
+    loadedPreview.snapshotId !== snapshot?.id;
+  const preview = outdated ? null : loadedPreview;
+  useEffect(() => {
+    if (!outdated) return;
+    clearPreview();
+    setProblem({
+      title: "The preview was removed",
+      error:
+        "Its backup is no longer the selected one. Check the backup above, then preview again.",
+    });
+  }, [outdated]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -161,27 +174,32 @@ export function DZDistroTenantRecovery({
   }, [environment, attempt]);
 
   // The result opens below the form, so take the reader to it.
-  const resultKey =
-    preview && `${preview.id} ${operation?.id} ${operation?.state}`;
   useEffect(() => {
-    if (resultKey) heading.current?.focus();
-  }, [resultKey]);
+    if (preview?.id) heading.current?.focus();
+  }, [preview?.id]);
 
   function clearPreview() {
     setPreview(null);
-    setOperation(null);
     setVerifiedPlanDigest("");
     setConfirmation("");
-    setSubmitted(false);
-    setError(null);
-    setUnknownOutcome(false);
+    setProblem(null);
+  }
+
+  // Every change to the form. Only a restore with a known outcome goes with it.
+  function startOver() {
+    clearPreview();
+    onRestore((current) => (unsettled(current) ? current : null));
   }
 
   async function readPreview(originalOperation?: string) {
     const reverse = originalOperation !== undefined;
     if (busy || (!reverse && (!snapshot?.tenantEligible || !company))) return;
     setBusy("preview");
-    clearPreview();
+    // The restore being undone stays, so its operation ID is not lost.
+    if (reverse && originalOperation === restore?.operation?.id) clearPreview();
+    else startOver();
+    // A newer backup in a reloaded list must not take this one's place.
+    if (!reverse) onSnapshot(snapshot);
     try {
       const result = await request<{
         preview: Preview;
@@ -210,7 +228,7 @@ export function DZDistroTenantRecovery({
       const confirmationPhrase = result.preview.ready
         ? await confirmationForPreview(result.preview, result.version).catch(
             (failure) => {
-              setError(failure);
+              setProblem({ error: failure });
               return null;
             },
           )
@@ -226,7 +244,7 @@ export function DZDistroTenantRecovery({
             : { tenantId: result.preview.tenantId },
       });
     } catch (failure) {
-      setError(failure);
+      setProblem({ title: "No preview was made", error: failure });
     } finally {
       setBusy("");
     }
@@ -244,74 +262,66 @@ export function DZDistroTenantRecovery({
     (preview.bridgeVersion === 1 ||
       (preview.planDigest && preview.planDigest === verifiedPlanDigest)),
   );
-  const canApply = applyAvailable && planVerified && Boolean(phrase);
+  const earlierOpen = unsettled(restore);
+  const canApply =
+    applyAvailable && planVerified && Boolean(phrase) && !earlierOpen;
 
   async function apply(event: FormEvent) {
     event.preventDefault();
-    if (
-      !preview ||
-      !canApply ||
-      !phrase ||
-      confirmation !== phrase ||
-      submitted ||
-      busy
-    )
+    if (!preview || !canApply || !phrase || confirmation !== phrase || busy)
       return;
-    setSubmitted(true);
     setBusy("apply");
     onApplying?.(true);
-    setError(null);
-    setOperation(null);
+    onRestore(() => ({ preview, operation: null, error: null }));
+    clearPreview();
     try {
-      const result = await request<{
-        operation: Operation;
-        version: Capabilities["version"];
-      }>({
+      const reply = await request<OperationReply>({
         action: preview.mode === "reverse" ? "reverse" : "apply",
         environment,
         previewId: preview.id,
         confirmation,
       });
-      if (
-        result.version !== preview.bridgeVersion ||
-        result.operation.previewId !== preview.id ||
-        result.operation.tenantId !== preview.tenantId ||
-        result.operation.snapshotId !== preview.snapshotId ||
-        result.operation.mode !== preview.mode
-      ) {
-        throw new Error("The operation reply did not match this preview.");
-      }
-      setOperation(result.operation);
-      setConfirmation("");
+      settle(preview, { operation: operationFor(preview, reply), error: null });
     } catch (failure) {
-      setError(failure);
-      setUnknownOutcome(true);
+      settle(preview, { error: failure });
     } finally {
       setBusy("");
       onApplying?.(false);
     }
   }
 
+  // A late answer must not touch another restore, or one already settled.
+  function settle({ id }: LoadedPreview, answer: Partial<Restore>) {
+    onRestore((current) =>
+      current?.preview.id === id && unsettled(current)
+        ? { ...current, ...answer }
+        : current,
+    );
+  }
+
   async function checkOutcome() {
-    if (!preview || busy) return;
-    setBusy("status");
+    if (!restore || checking) return;
+    const { preview } = restore;
+    setChecking(true);
     try {
-      const result = await request<{ operation?: Operation | null }>({
-        action: "status",
-        environment,
-        previewId: preview.id,
-      });
-      setOperation(result.operation ?? null);
-      setUnknownOutcome(!result.operation);
-      setError(
-        result.operation
+      const operation = operationFor(
+        preview,
+        await request<OperationReply>({
+          action: "status",
+          environment,
+          previewId: preview.id,
+        }),
+      );
+      settle(preview, {
+        operation,
+        error: operation
           ? null
           : "DZDistro has no record of this restore starting.",
-      );
+      });
     } catch (failure) {
-      setError(failure);
+      settle(preview, { error: failure });
     } finally {
-      setBusy("");
+      setChecking(false);
     }
   }
 
@@ -324,16 +334,6 @@ export function DZDistroTenantRecovery({
         : mode === "selective" && records.length === 0
           ? "Add at least one record, or choose everything for this company."
           : "";
-  const result = preview && (
-    <PreviewResult
-      environment={environment}
-      preview={preview}
-      originalEnabled={capability?.originalEnabled}
-      switchedOn={switchedOn === true}
-      submitted={submitted}
-      onVerified={setVerifiedPlanDigest}
-    />
-  );
 
   const form = capability && (
     <chakra.fieldset disabled={busy !== ""} display="grid" gap={7} minW={0}>
@@ -356,7 +356,7 @@ export function DZDistroTenantRecovery({
           canSearch={capability.tenantSearchEnabled === true}
           company={company}
           onChange={(next) => {
-            clearPreview();
+            startOver();
             // Record IDs belong to one company.
             setRecords([]);
             setCompany(next);
@@ -371,7 +371,7 @@ export function DZDistroTenantRecovery({
           backups={backups}
           snapshot={snapshot}
           onChange={(next) => {
-            clearPreview();
+            startOver();
             onSnapshot(next);
           }}
         />
@@ -381,7 +381,7 @@ export function DZDistroTenantRecovery({
           mode={mode}
           disabled={busy !== ""}
           onChange={(next) => {
-            clearPreview();
+            startOver();
             setMode(next);
           }}
         />
@@ -393,7 +393,7 @@ export function DZDistroTenantRecovery({
             }
             records={records}
             onChange={(next) => {
-              clearPreview();
+              startOver();
               setRecords(next);
             }}
           />
@@ -435,7 +435,7 @@ export function DZDistroTenantRecovery({
           alignSelf="start"
           disabled={busy !== ""}
           onClick={() => {
-            clearPreview();
+            startOver();
             onSnapshot(toolSnapshot);
           }}
         >
@@ -490,75 +490,59 @@ export function DZDistroTenantRecovery({
             </Text>
           </Stack>
         ))}
-      {(preview || error !== null) && (
+      {restore && (
+        <RestoreOutcome
+          environment={environment}
+          restore={restore}
+          applying={busy === "apply"}
+          checking={checking}
+          onCheck={() => void checkOutcome()}
+          onDismiss={() => onRestore(() => null)}
+          onReverse={
+            capability?.reverseEnabled
+              ? (operation) => void readPreview(operation)
+              : undefined
+          }
+        />
+      )}
+      {(preview || problem) && (
         <Stack gap={4} borderTopWidth="1px" pt={6}>
           {preview && (
             <ResultHeading ref={heading} environment={environment}>
-              {submitted
-                ? busy === "apply"
-                  ? "In progress"
-                  : "What happened"
-                : preview.mode === "reverse"
-                  ? "What undoing would change"
-                  : "What would come back"}
+              {preview.mode === "reverse"
+                ? "What undoing would change"
+                : "What would come back"}
             </ResultHeading>
           )}
-          {error !== null && (
-            <Problem
-              title={
-                unknownOutcome
-                  ? "It is not certain what happened. Check before trying again."
-                  : preview
-                    ? undefined
-                    : "No preview was made"
-              }
-              error={error}
-              onRetry={unknownOutcome ? () => void checkOutcome() : undefined}
-              retryLabel="Check what happened"
-              retrying={busy === "status"}
-            />
-          )}
-          {preview && operation && (
-            <OperationResult
+          {problem && <Problem {...problem} />}
+          {preview && (
+            <PreviewResult
               environment={environment}
-              operation={operation}
-              company={preview.company}
-              onReverse={
-                operation.state === "applied" && capability?.reverseEnabled
-                  ? () => void readPreview(operation.id)
-                  : undefined
-              }
+              preview={preview}
+              originalEnabled={capability?.originalEnabled}
+              switchedOn={switchedOn === true}
+              submitted={false}
+              onVerified={setVerifiedPlanDigest}
             />
           )}
-          {operation?.state === "running" && (
-            <Button
-              variant="outline"
-              alignSelf="start"
-              loading={busy === "status"}
-              onClick={() => void checkOutcome()}
-            >
-              Check again
-            </Button>
-          )}
-          {submitted ? (
-            <Details label="The preview this was based on">
-              <Box pt={2}>{result}</Box>
-            </Details>
-          ) : (
-            result
-          )}
-          {preview?.ready && switchedOn && !submitted && !applyAvailable && (
+          {preview?.ready && switchedOn && !applyAvailable && (
             <Text color="fg.muted">
               This preview has expired. Preview it again.
             </Text>
           )}
-          {applyAvailable && !submitted && !planVerified && (
+          {applyAvailable && !planVerified && (
             <Text color="fg.muted">
               To go ahead, load the complete plan and check it first. The
               confirmation opens after that.
             </Text>
           )}
-          {preview && canApply && !submitted && (
+          {applyAvailable && planVerified && earlierOpen && (
+            <Text color="fg.muted">
+              The outcome of the restore above is still open. Check what
+              happened to it, or dismiss it, before confirming this one.
+            </Text>
+          )}
+          {preview && canApply && (
             <Box
               as="form"
               onSubmit={apply}
@@ -611,12 +595,6 @@ export function DZDistroTenantRecovery({
                 </Button>
               </Stack>
             </Box>
-          )}
-          {busy === "apply" && (
-            <Working timed>
-              DZDistro is changing the {names[environment].toLowerCase()} data.
-              Keep this page open.
-            </Working>
           )}
         </Stack>
       )}

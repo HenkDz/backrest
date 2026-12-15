@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
+import type { Restore } from "./RestoreOutcome";
 import type { Environment, Snapshot } from "./dzdistroBackupsClient";
 
 // Test only: the company workflow with one backup and no page around it.
@@ -11,6 +12,7 @@ export function RecoveryHarness({
   snapshot?: Snapshot;
 }) {
   const [query, setQuery] = useState("");
+  const [restore, setRestore] = useState<Restore | null>(null);
   return (
     <DZDistroTenantRecovery
       environment={environment}
@@ -26,6 +28,8 @@ export function RecoveryHarness({
       toolSnapshot={snapshot}
       query={query}
       onQuery={setQuery}
+      restore={restore}
+      onRestore={setRestore}
       advanced={(tools) => tools}
     />
   );

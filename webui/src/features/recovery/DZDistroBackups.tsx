@@ -1,4 +1,5 @@
 import {
+  Alert,
   Box,
   Button,
   Code,
@@ -14,6 +15,7 @@ import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
 import { RecoveryHealth } from "./RecoveryHealth";
 import { Details, environmentColor, Problem } from "./RecoveryParts";
 import { AnyBackup, WholeEnvironment } from "./RecoveryTools";
+import { unsettled, type OnRestore, type Restore } from "./RestoreOutcome";
 import {
   at,
   names,
@@ -76,12 +78,16 @@ function RecoveryWorkspace({
   summary,
   query,
   onQuery,
+  restore,
+  onRestore,
   onApplying,
 }: {
   environment: Environment;
   summary: Summary;
   query: string;
   onQuery: (query: string) => void;
+  restore: Restore | null;
+  onRestore: OnRestore;
   onApplying: (applying: boolean) => void;
 }) {
   const { recoveryConfigured } = summary;
@@ -120,11 +126,19 @@ function RecoveryWorkspace({
   // Only backups DZDistro accepts are offered for previews. The others stay
   // reachable under Advanced.
   const usable = all.filter((item) => item.tenantEligible);
-  // The list is the latest word on a chosen backup: it may no longer be usable.
-  const current = chosen && all.find((item) => item.id === chosen.id);
-  const snapshot =
-    chosen && (!current || current.tenantEligible) ? chosen : usable[0];
-  const toolSnapshot = tool ?? snapshot ?? all[0];
+  // The list is the latest word on a backup: it may no longer be usable.
+  const latest = (item?: Snapshot) =>
+    item && (all.find(({ id }) => id === item.id) ?? item);
+  const current = latest(chosen);
+  const snapshot = current?.tenantEligible ? current : usable[0];
+  const toolSnapshot = latest(tool) ?? snapshot ?? all[0];
+  // A lookup by ID is newer than the list, so the list takes over its answer.
+  const chooseTool = (next: Snapshot) => {
+    const update = (item: Snapshot) => (item.id === next.id ? next : item);
+    setTool(next);
+    setAll((items) => items.map(update));
+    setChosen((item) => item && update(item));
+  };
   const tenantConfigured = summary.tenantConfigured.includes(environment);
   const status = summary.environments[environment];
   const reload = () => setAttempt((count) => count + 1);
@@ -147,7 +161,7 @@ function RecoveryWorkspace({
                 environment={environment}
                 all={all}
                 value={toolSnapshot}
-                onChange={setTool}
+                onChange={chooseTool}
               />
               {toolSnapshot && (
                 <WholeEnvironment
@@ -198,6 +212,8 @@ function RecoveryWorkspace({
       toolSnapshot={toolSnapshot}
       query={query}
       onQuery={onQuery}
+      restore={restore}
+      onRestore={onRestore}
       onApplying={onApplying}
       advanced={advanced}
     />
@@ -212,6 +228,14 @@ export function DZDistroBackups() {
   // Kept when the environment changes, so a name is not typed twice.
   const [query, setQuery] = useState("");
   const [applying, setApplying] = useState(false);
+  // Kept here so an open outcome is still there after a look at the other one.
+  const [restores, setRestores] = useState<Record<Environment, Restore | null>>(
+    { staging: null, production: null },
+  );
+  const updateRestore =
+    (target: Environment): OnRestore =>
+    (update) =>
+      setRestores((all) => ({ ...all, [target]: update(all[target]) }));
   const poll = useRef(() => {});
   useEffect(() => {
     const controller = new AbortController();
@@ -311,18 +335,34 @@ export function DZDistroBackups() {
               variant="outline"
               bg="bg.panel"
               disabled={applying}
-              onClick={() => setEnvironment(other)}
+              onClick={() => {
+                updateRestore(environment)((current) =>
+                  unsettled(current) ? current : null,
+                );
+                setEnvironment(other);
+              }}
             >
               Switch to {names[other]}
             </Button>
           </Flex>
           <Box p={{ base: 4, md: 6 }}>
+            {unsettled(restores[other]) && (
+              <Alert.Root status="warning" mb={6}>
+                <Alert.Indicator />
+                <Alert.Title>
+                  The outcome of a restore in {names[other]} is still open.
+                  Switch to {names[other]} to check it.
+                </Alert.Title>
+              </Alert.Root>
+            )}
             <RecoveryWorkspace
               key={environment}
               environment={environment}
               summary={summary}
               query={query}
               onQuery={setQuery}
+              restore={restores[environment]}
+              onRestore={updateRestore(environment)}
               onApplying={setApplying}
             />
           </Box>
