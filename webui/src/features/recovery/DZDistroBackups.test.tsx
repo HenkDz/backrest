@@ -1,10 +1,10 @@
 import { webcrypto } from "node:crypto";
 import { TextEncoder } from "node:util";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders as render } from "../../test/render";
 import { DZDistroBackups } from "./DZDistroBackups";
-import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
+import { RecoveryHarness } from "./recoveryHarness";
 
 const fetchBackup = vi.hoisted(() => vi.fn());
 vi.mock("../../api/client", () => ({ authenticatedFetch: fetchBackup }));
@@ -32,15 +32,55 @@ function calls(action: string) {
     .filter((request) => request?.action === action);
 }
 
-async function chooseSnapshot(id: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "Production" }));
-  fireEvent.click(screen.getByRole("button", { name: "Load recent backups" }));
-  await screen.findByRole("option", { name: new RegExp(id.slice(0, 12)) });
-  fireEvent.change(
-    screen.getByRole("combobox", { name: "Recent off-host snapshots" }),
-    { target: { value: id } },
+const showProduction = async () =>
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Switch to Production" }),
+  );
+const picker = () =>
+  screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "Backup to restore from",
+  });
+
+function change(patch: {
+  summary?: object;
+  snapshots?: object[];
+  fail?: Record<string, object>;
+  preview?: object;
+}) {
+  const answer = fetchBackup.getMockImplementation()!;
+  fetchBackup.mockImplementation(async (url, options?: RequestInit) => {
+    const action = body(options)?.action ?? "summary";
+    const failure = patch.fail?.[action];
+    if (failure) return { ok: false, json: async () => failure };
+    const response = await answer(url, options);
+    const reply = await response.json();
+    if (action === "summary") Object.assign(reply, patch.summary);
+    if (action === "snapshots" && patch.snapshots)
+      reply.snapshots = patch.snapshots;
+    if (action === "preview") Object.assign(reply.preview, patch.preview);
+    return { ok: true, json: async () => reply };
+  });
+  return () => fetchBackup.mockImplementation(answer);
+}
+
+async function useCompany(id = "42") {
+  fireEvent.change(await screen.findByLabelText("Company ID"), {
+    target: { value: id },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Use this ID" }));
+}
+async function chooseEverything() {
+  fireEvent.click(
+    screen.getByRole("radio", { name: /Everything for this company/ }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Record ID in DZDistro")).toBeNull(),
   );
 }
+const preview = () =>
+  fireEvent.click(
+    screen.getByRole("button", { name: "Preview in Production" }),
+  );
 
 describe("hosted DZDistro backups", () => {
   beforeEach(() => {
@@ -153,76 +193,91 @@ describe("hosted DZDistro backups", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("keeps both status cards and the legacy staging entry available", async () => {
+  it("shows both environments' health and keeps the guided staging restore", async () => {
     render(<DZDistroBackups />);
-    await screen.findByText("Accepted proof");
-    expect(screen.getByRole("heading", { name: "Staging" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Production" })).toBeVisible();
-    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+    expect(
+      await screen.findByText("Backup status is unavailable"),
+    ).toBeVisible();
+    const health = within(
+      screen.getByRole("region", { name: "Production backup health" }),
+    );
+    expect(health.getByText("Last backup")).toBeVisible();
+    expect(health.getByText(/^Passed /)).toBeVisible();
     expect(
       screen.getByRole("link", { name: "Guided staging restore" }),
     ).toHaveAttribute("href", "/database-restore");
   });
 
-  it("lists only backups DZDistro admitted for previews when configured", async () => {
-    const answer = fetchBackup.getMockImplementation()!;
-    fetchBackup.mockImplementation(async (url, options?: RequestInit) => {
-      const response = await answer(url, options);
-      if (body(options)) return response;
-      const summary = await response.json();
-      return {
-        ok: true,
-        json: async () => ({
-          ...summary,
-          tenantAdmissionListed: ["production"],
-        }),
-      };
+  it("flags a late backup and an old restore test, and leaves fresh ones alone", async () => {
+    const before = (days: number) =>
+      new Date(Date.now() - days * 24 * 3600_000).toISOString();
+    const status = (backup: number, test: number) => ({
+      latest: { time: before(backup), snapshot: snapshotId },
+      next: null,
+      restore: { state: "verified", time: before(test), snapshot: snapshotId },
+    });
+    change({
+      summary: {
+        environments: { staging: status(3, 63), production: status(0.5, 10) },
+      },
     });
     render(<DZDistroBackups />);
-    fireEvent.click(await screen.findByRole("button", { name: "Production" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Load recent backups" }),
-    );
-    await screen.findByRole("option", {
-      name: new RegExp(snapshotId.slice(0, 12)),
-    });
-    expect(
-      screen.queryByRole("option", {
-        name: new RegExp(oldSnapshotId.slice(0, 12)),
-      }),
-    ).toBeNull();
-    expect(
-      screen.getByText(/Showing 1 of 2 recent backups: the one admitted/),
-    ).toBeTruthy();
-    expect(screen.getByText(/enter its full snapshot ID/)).toBeTruthy();
+    expect(await screen.findByText("3 days ago, overdue")).toBeVisible();
+    expect(screen.getByText("Passed 63 days ago, test again")).toBeVisible();
+    expect(screen.getByText("12 hours ago")).toBeVisible();
+    expect(screen.getByText("Passed 10 days ago")).toBeVisible();
   });
 
-  it("lists every backup when no admitted list is configured", async () => {
-    render(<DZDistroBackups />);
-    fireEvent.click(await screen.findByRole("button", { name: "Production" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Load recent backups" }),
-    );
-    await screen.findByRole("option", {
-      name: new RegExp(oldSnapshotId.slice(0, 12)),
+  it("loads the backups by itself and selects the newest one ready for previews", async () => {
+    change({
+      snapshots: [
+        { id: oldSnapshotId, time: oldTime, tenantEligible: true },
+        { id: "9".repeat(64), time: "2026-12-11T03:00:00Z" },
+        { id: snapshotId, time, tenantEligible: true },
+      ],
     });
-    expect(screen.queryByText(/admitted for previews/)).toBeNull();
+    render(<DZDistroBackups />);
+    await showProduction();
+    const select = await picker();
+    expect(select).toHaveValue(snapshotId);
+    // The newest backup is not admitted, so it is named but never offered.
+    expect(Array.from(select.options, (option) => option.value)).toEqual([
+      snapshotId,
+      oldSnapshotId,
+    ]);
+    expect(select.options[0].text).toMatch(/^10 Dec.*ago$/);
+    expect(select.options[0].text).not.toContain(snapshotId.slice(0, 12));
+    expect(screen.getByText(/Newer backups exist/)).toBeVisible();
   });
 
-  it("allows an older snapshot for rehearsal and hides its tenant preview", async () => {
+  it("says when no backup is ready and offers no preview", async () => {
+    change({ snapshots: [{ id: oldSnapshotId, time: oldTime }] });
     render(<DZDistroBackups />);
-    await chooseSnapshot(oldSnapshotId);
+    await showProduction();
     expect(
-      await screen.findByText(
-        /snapshot taken after the tenant identity migration/,
-      ),
+      await screen.findByText("No backup is ready for previews"),
     ).toBeVisible();
+    await useCompany();
+    await chooseEverything();
     expect(
-      screen.queryByRole("button", { name: "Preview selected records" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Run separate-host rehearsal" }),
+      screen.getByRole("button", { name: "Preview in Production" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps an older backup reachable for rehearsal without offering it for previews", async () => {
+    render(<DZDistroBackups />);
+    await showProduction();
+    await picker();
+    fireEvent.click(screen.getByText("Advanced"));
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "Backup for these tools" }),
+      { target: { value: oldSnapshotId } },
     );
+    expect(await picker()).toHaveValue(snapshotId);
+    expect(
+      screen.queryByRole("button", { name: "Use this backup for the preview" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Run rehearsal" }));
     expect(await screen.findByText("Import verified")).toBeVisible();
     expect(calls("rehearse")).toEqual([
       {
@@ -233,19 +288,95 @@ describe("hosted DZDistro backups", () => {
     ]);
   });
 
+  it("finds a backup by its full ID and can preview from it when it is ready", async () => {
+    render(<DZDistroBackups />);
+    await showProduction();
+    await picker();
+    fireEvent.click(screen.getByText("Advanced"));
+    const other = "7".repeat(64);
+    change({ snapshots: [{ id: other, time: oldTime, tenantEligible: true }] });
+    fireEvent.change(screen.getByLabelText("Full backup ID"), {
+      target: { value: other },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find backup" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Use this backup for the preview",
+      }),
+    );
+    expect(await picker()).toHaveValue(other);
+    expect(calls("snapshots").at(-1)).toEqual({
+      action: "snapshots",
+      environment: "production",
+      snapshotId: other,
+    });
+  });
+
+  it("offers a retry when the bridge does not answer, and recovers", async () => {
+    const restore = change({
+      fail: { capabilities: { code: "bridge_unavailable" } },
+    });
+    render(<DZDistroBackups />);
+    await showProduction();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Can’t reach Production right now");
+    expect(alert).toHaveTextContent("bridge did not answer");
+    expect(
+      screen.queryByRole("button", { name: "Preview in Production" }),
+    ).toBeNull();
+    restore();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("button", { name: "Preview in Production" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("explains a blocked preview in plain words and keeps the codes in details", async () => {
+    change({
+      preview: {
+        ready: false,
+        blockers: ["dependency_uncovered", "some_new_reason"],
+        changes: [
+          {
+            family: "orders",
+            id: "15",
+            effect: "preserve",
+            refusalCodes: ["dependency_uncovered"],
+          },
+        ],
+      },
+    });
+    render(<DZDistroBackups />);
+    await showProduction();
+    await useCompany();
+    await chooseEverything();
+    preview();
+    expect(
+      await screen.findByText("Blocked: this can’t be restored"),
+    ).toBeVisible();
+    expect(screen.getByText("Order #15")).toBeVisible();
+    // Given beside the record, and not repeated in the summary.
+    expect(
+      screen.getAllByText(/depends on other records that cannot be restored/),
+    ).toHaveLength(1);
+    expect(screen.getByText(/some new reason/)).toBeVisible();
+    const codes = screen.getByText("dependency_uncovered, some_new_reason");
+    expect(codes).not.toBeVisible();
+    fireEvent.click(screen.getByText("Technical details"));
+    expect(screen.queryByLabelText("Type the exact confirmation")).toBeNull();
+  });
+
   it("matches DZDistro's fixed v1 digests and refuses to reuse an approval on another preview", async () => {
     render(<DZDistroBackups />);
-    await chooseSnapshot(snapshotId);
-    fireEvent.change(await screen.findByLabelText("Tenant ID"), {
-      target: { value: "42" },
-    });
-    fireEvent.change(screen.getByLabelText("Record ID"), {
+    await showProduction();
+    await useCompany();
+    await picker();
+    fireEvent.change(screen.getByLabelText("Record ID in DZDistro"), {
       target: { value: "15" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add record" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Preview selected records" }),
-    );
+    preview();
     await screen.findByText(selectivePhrase);
     expect(calls("preview")[0]).toEqual({
       action: "preview",
@@ -255,21 +386,17 @@ describe("hosted DZDistro backups", () => {
       snapshotId,
       selection: [{ family: "orders", id: "15" }],
     });
-    fireEvent.change(screen.getByRole("combobox", { name: "Recovery mode" }), {
-      target: { value: "rollback" },
-    });
-    expect(
-      screen.queryByRole("button", { name: "Recover these records" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Preview tenant rollback" }),
-    );
+    await chooseEverything();
+    expect(screen.queryByLabelText("Type the exact confirmation")).toBeNull();
+    preview();
     await screen.findByText(rollbackPhrase);
     const confirmation = screen.getByLabelText("Type the exact confirmation");
     fireEvent.change(confirmation, {
       target: { value: selectivePhrase },
     });
-    const apply = screen.getByRole("button", { name: "Roll back this tenant" });
+    const apply = screen.getByRole("button", {
+      name: "Restore everything for this company in Production",
+    });
     expect(apply).toBeDisabled();
     fireEvent.change(confirmation, { target: { value: rollbackPhrase } });
     fireEvent.click(apply);
@@ -286,16 +413,18 @@ describe("hosted DZDistro backups", () => {
   });
 
   it("submits a v1 reversal bound to the reversal preview", async () => {
-    render(<DZDistroTenantRecovery environment="production" />);
-    fireEvent.change(await screen.findByLabelText("Operation ID to reverse"), {
+    render(<RecoveryHarness environment="production" />);
+    fireEvent.change(await screen.findByLabelText("Operation ID to undo"), {
       target: { value: originalOperationId },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview reversal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview undo" }));
     await screen.findByText(reversePhrase);
     fireEvent.change(screen.getByLabelText("Type the exact confirmation"), {
       target: { value: reversePhrase },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Reverse operation" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Undo this restore in Production" }),
+    );
     await waitFor(() =>
       expect(calls("reverse")).toEqual([
         {

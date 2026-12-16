@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders as render } from "../../test/render";
-import { DZDistroTenantRecovery } from "./DZDistroTenantRecovery";
+import { RecoveryHarness } from "./recoveryHarness";
 
 const fetchBackup = vi.hoisted(() => vi.fn());
 vi.mock("../../api/client", () => ({ authenticatedFetch: fetchBackup }));
@@ -75,83 +75,77 @@ const sent = (action: string) =>
     .map(([, options]) => JSON.parse(String(options.body)))
     .filter((request) => request.action === action);
 
-async function show(mode: "rollback" | "selective" = "rollback") {
-  render(<DZDistroTenantRecovery environment="staging" snapshot={snapshot} />);
-  fireEvent.change(await screen.findByLabelText("Recovery mode"), {
-    target: { value: mode },
+async function show(everything = true) {
+  render(<RecoveryHarness environment="staging" snapshot={snapshot} />);
+  const choice = await screen.findByRole("radio", {
+    name: /Everything for this company/,
   });
+  if (everything) fireEvent.click(choice);
 }
+// Phones hide this button, and jsdom has no width.
+const searchButton = () => screen.getByText("Search", { selector: "button" });
+const previewButton = () =>
+  screen.getByRole("button", { name: "Preview in Staging" });
 
 describe("DZDistro tenant search and disabled-button reasons", () => {
   beforeEach(() => {
     fetchBackup.mockReset();
   });
 
-  it("says why the preview button is disabled when a company name is typed as the tenant ID", async () => {
+  it("asks for an ID only when search is off, and says what is wrong with it", async () => {
     mock({ search: false });
     await show();
-    const tenant = await screen.findByLabelText("Tenant ID");
-    const preview = screen.getByRole("button", {
-      name: "Preview tenant rollback",
-    });
-    expect(preview).toBeDisabled();
-    expect(
-      screen.getByText("Enter the numeric tenant ID to continue."),
-    ).toBeVisible();
-    fireEvent.change(tenant, { target: { value: "Demo" } });
-    expect(preview).toBeDisabled();
-    expect(
-      screen.getByText(
-        /“Demo” is not a tenant ID\. A tenant ID is a whole number/,
-      ),
-    ).toBeVisible();
+    const id = await screen.findByLabelText("Company ID");
+    const use = screen.getByRole("button", { name: "Use this ID" });
     expect(screen.queryByLabelText("Find the company")).not.toBeInTheDocument();
-    fireEvent.change(tenant, { target: { value: "9223372036854775808" } });
-    expect(preview).toBeDisabled();
+    expect(previewButton()).toBeDisabled();
+    expect(screen.getByText("Find the company first.")).toBeVisible();
+    fireEvent.change(id, { target: { value: "Demo" } });
+    expect(use).toBeDisabled();
+    expect(screen.getByText(/“Demo” is not a company ID/)).toBeVisible();
+    fireEvent.change(id, { target: { value: "9223372036854775808" } });
+    expect(use).toBeDisabled();
     expect(
-      screen.getByText("This number is larger than any tenant ID."),
+      screen.getByText("This number is larger than any company ID."),
     ).toBeVisible();
-    fireEvent.change(tenant, { target: { value: " 42 " } });
-    expect(tenant).toHaveValue("42");
-    expect(preview).toBeEnabled();
-    expect(screen.queryByText(/is not a tenant ID/)).not.toBeInTheDocument();
+    fireEvent.change(id, { target: { value: " 42 " } });
+    fireEvent.click(use);
+    expect(screen.getByText("Company ID 42")).toBeVisible();
+    expect(previewButton()).toBeEnabled();
   });
 
-  it("says a selective preview needs a record", async () => {
-    mock({ search: false });
-    await show("selective");
-    fireEvent.change(await screen.findByLabelText("Tenant ID"), {
+  it("says a preview of selected records needs a record", async () => {
+    mock();
+    await show(false);
+    fireEvent.change(screen.getByLabelText("Company ID"), {
       target: { value: "42" },
     });
-    expect(
-      screen.getByRole("button", { name: "Preview selected records" }),
-    ).toBeDisabled();
-    expect(
-      screen.getByText(/Add at least one record to recover/),
-    ).toBeVisible();
-    expect(screen.getByText("Enter a record ID to add it.")).toBeVisible();
-    fireEvent.change(screen.getByLabelText("Record ID"), {
-      target: { value: "9" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add record" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use this ID" }));
+    expect(previewButton()).toBeDisabled();
+    expect(screen.getByText(/Add at least one record/)).toBeVisible();
+    const record = screen.getByLabelText("Record ID in DZDistro");
+    fireEvent.change(record, { target: { value: "FAC-9" } });
     expect(screen.getByRole("button", { name: "Add record" })).toBeDisabled();
-    expect(screen.getByText("Enter a record ID to add it.")).toBeVisible();
-    fireEvent.change(screen.getByLabelText("Record ID"), {
-      target: { value: "9" },
-    });
+    expect(screen.getByText(/not the number printed/)).toBeVisible();
+    fireEvent.change(record, { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add record" }));
+    expect(previewButton()).toBeEnabled();
+    fireEvent.change(record, { target: { value: "9" } });
     expect(
       screen.getByText("This record is already in the list."),
     ).toBeVisible();
+    // Record IDs belong to one company, so changing it empties the list.
+    fireEvent.click(screen.getByRole("button", { name: /^Change company/ }));
     expect(
-      screen.getByRole("button", { name: "Preview selected records" }),
-    ).toBeEnabled();
+      screen.queryByRole("button", { name: "Remove Invoice 9" }),
+    ).toBeNull();
   });
 
-  it("finds a company by email or phone and fills in its tenant ID", async () => {
+  it("finds a company by name, email or phone and uses it without showing an ID", async () => {
     mock();
     await show();
     const box = await screen.findByLabelText("Find the company");
-    const search = screen.getByRole("button", { name: "Search" });
+    const search = searchButton();
     fireEvent.change(box, { target: { value: "at" } });
     expect(search).toBeDisabled();
     expect(screen.getByText(/Type at least 3 characters/)).toBeVisible();
@@ -162,7 +156,9 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
     expect(screen.getByText(/Remove tabs and line breaks/)).toBeVisible();
     fireEvent.change(box, { target: { value: "  owner@atlas.example " } });
     fireEvent.click(search);
-    expect(await screen.findByText("Atlas Distribution")).toBeVisible();
+    expect(
+      await screen.findByText("atlas · o***@a***.example · ***456"),
+    ).toBeVisible();
     expect(sent("find-tenants")).toEqual([
       {
         action: "find-tenants",
@@ -170,25 +166,36 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
         query: "owner@atlas.example",
       },
     ]);
-    expect(
-      screen.getByText("atlas · o***@a***.example · ***456 · tenant ID 42"),
-    ).toBeVisible();
-    expect(screen.getByText("atlas-sud · tenant ID 57")).toBeVisible();
+    expect(screen.getByText("atlas-sud")).toBeVisible();
     expect(
       screen.getByText(/Only the first 2 matches are shown/),
     ).toBeVisible();
     fireEvent.click(
-      screen.getByRole("button", {
-        name: "Use Atlas Distribution, tenant ID 42",
-      }),
+      screen.getByRole("button", { name: /^Atlas Distribution/ }),
     );
-    expect(screen.getByLabelText("Tenant ID")).toHaveValue("42");
     expect(
-      screen.getByText("Selected company: Atlas Distribution"),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Preview tenant rollback" }),
-    ).toBeEnabled();
+      screen.getByRole("button", {
+        name: "Change company, now Atlas Distribution",
+      }),
+    ).toHaveFocus();
+    fireEvent.click(previewButton());
+    await waitFor(() => expect(sent("preview")).toHaveLength(1));
+    expect(sent("preview")[0]).toMatchObject({
+      tenantId: "42",
+      mode: "rollback",
+      snapshotId: snapshot.id,
+      selection: [],
+    });
+  });
+
+  it("searches once after typing stops", async () => {
+    mock();
+    await show();
+    const box = await screen.findByLabelText("Find the company");
+    for (const value of ["atl", "atla", "atlas"])
+      fireEvent.change(box, { target: { value } });
+    expect(await screen.findByText("Atlas Sud")).toBeVisible();
+    expect(sent("find-tenants").map(({ query }) => query)).toEqual(["atlas"]);
   });
 
   it("explains an empty result, a rate limit and a switched-off search", async () => {
@@ -199,17 +206,17 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
     fireEvent.change(await screen.findByLabelText("Find the company"), {
       target: { value: "nobody" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(searchButton());
     expect(await screen.findByText(/No company matches/)).toBeVisible();
 
     mock({
       find: { ok: false, status: 429, body: { code: "search_rate_limited" } },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(searchButton());
     expect(await screen.findByText(/Too many searches/)).toBeVisible();
 
     mock({ find: { ok: false, status: 409, body: { code: "disabled" } } });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(searchButton());
     expect(
       await screen.findByText(/Company search is not switched on/),
     ).toBeVisible();
@@ -218,15 +225,14 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
   it("says a snapshot that DZDistro has not admitted cannot be previewed", async () => {
     mock();
     await show();
-    fireEvent.change(await screen.findByLabelText("Tenant ID"), {
+    fireEvent.change(await screen.findByLabelText("Company ID"), {
       target: { value: "42" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Preview tenant rollback" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Use this ID" }));
+    fireEvent.click(previewButton());
     await waitFor(() =>
       expect(
-        screen.getByText(/DZDistro has not admitted this snapshot/),
+        screen.getByText(/DZDistro has not admitted this backup/),
       ).toBeVisible(),
     );
   });
