@@ -78,6 +78,8 @@ type dzdistroRecordMatch struct {
 	Amount      *string `json:"amount"`
 	Currency    *string `json:"currency"`
 	ExistsToday *bool   `json:"existsToday"`
+	// Recovery gave it a new ID. An older bridge, or one that cannot read this, leaves it out.
+	Recreated bool `json:"recreated,omitempty"`
 }
 
 // dzdistroRecordReply is all that reaches the browser for a record search.

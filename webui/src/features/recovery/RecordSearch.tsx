@@ -336,9 +336,17 @@ export function RecordSearch({
                           {recordTitle(match)}
                         </Text>
                         <Badge
-                          colorPalette={match.existsToday ? "gray" : "orange"}
+                          colorPalette={
+                            match.recreated || match.existsToday
+                              ? "gray"
+                              : "orange"
+                          }
                         >
-                          {match.existsToday ? "Still exists" : "Missing today"}
+                          {match.recreated
+                            ? "Already recreated"
+                            : match.existsToday
+                              ? "Still exists"
+                              : "Missing today"}
                         </Badge>
                       </Flex>
                       <Text

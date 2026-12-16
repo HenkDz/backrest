@@ -133,6 +133,22 @@ describe("DZDistro record search", () => {
     });
   });
 
+  it("says when recovery already recreated a record", async () => {
+    mock({
+      status: 200,
+      body: { records: [{ ...invoice, recreated: true }], truncated: false },
+    });
+    await show();
+    fill("Document number", "0042");
+    fireEvent.click(findButton());
+
+    const row = await screen.findByRole("button", {
+      name: /^Invoice FA-2026-0042/,
+    });
+    expect(row).toHaveTextContent("Already recreated");
+    expect(row).not.toHaveTextContent("Missing today");
+  });
+
   it("searches one day or a range, and an amount only where there is one", async () => {
     mock({ status: 200, body: { records: [], truncated: false } });
     await show();

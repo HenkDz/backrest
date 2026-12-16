@@ -32,6 +32,8 @@ export type RecordMatch = Selection & {
   amount: string | null;
   currency: string | null;
   existsToday: boolean;
+  // Recovery already recreated it under a new ID. Left out otherwise.
+  recreated?: boolean;
 };
 type Point = { time: string; snapshot: string };
 export type BackupStatus = {

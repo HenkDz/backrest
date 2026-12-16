@@ -56,6 +56,15 @@ func TestDZDistroRecordSearchForwardsTheScopeAndReturnsOnlyTheMatches(t *testing
 	}
 }
 
+func TestDZDistroRecordSearchPassesOnARecreatedRecord(t *testing.T) {
+	row := strings.Replace(dzdistroRecordRow, `"existsToday":false`, `"existsToday":false,"recreated":true`, 1)
+	h := dzdistroRecordsFixture(t, func(dzdistroWorkerAction) []byte { return dzdistroRecordsReply(row) })
+	resp := recoveryHTTP(h, http.MethodPost, dzdistroRecordsBody, true)
+	if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"records":[`+row+`]`) {
+		t.Fatalf("recreated record lost: %d %s", resp.Code, resp.Body)
+	}
+}
+
 func TestDZDistroRecordSearchOnlyReadsAnAdmittedSnapshot(t *testing.T) {
 	h := dzdistroRecordsFixture(t, func(dzdistroWorkerAction) []byte {
 		t.Fatal("the bridge was asked about a snapshot that is not admitted")
@@ -65,8 +74,10 @@ func TestDZDistroRecordSearchOnlyReadsAnAdmittedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	since := cfg.TenantSince
 	for code, change := range map[string]func(){
 		"tenant_snapshot_not_admitted": func() {
+			cfg.TenantSince = since
 			cfg.TenantAdmitted = map[string][]string{"production": {strings.Repeat("e", 64)}}
 		},
 		"tenant_snapshot_unverified": func() {
@@ -138,6 +149,7 @@ func TestDZDistroRecordSearchRefusesUnexpectedReplies(t *testing.T) {
 		"another family":  dzdistroRecordsReply(edit(`"invoices"`, `"orders"`)),
 		"extra field":     dzdistroRecordsReply(edit(`"type"`, `"phone":"1","type"`)),
 		"no existence":    dzdistroRecordsReply(edit(`,"existsToday":false`, ``)),
+		"odd recreated":   dzdistroRecordsReply(edit(`"existsToday":false`, `"existsToday":false,"recreated":"yes"`)),
 		"bidi party":      dzdistroRecordsReply(edit(`Baraka`, `Bar‮aka`)),
 		"free amount":     dzdistroRecordsReply(edit(`1190.00`, `1190 DA`)),
 		"bad date":        dzdistroRecordsReply(edit(`2026-11-30T23:59:59+01:00`, `yesterday`)),
