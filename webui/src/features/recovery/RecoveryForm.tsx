@@ -18,6 +18,7 @@ import {
 import { useState, type FormEvent, type ReactNode } from "react";
 import { FiRefreshCw, FiX } from "react-icons/fi";
 import { Details, Missing, Problem } from "./RecoveryParts";
+import { RecordSearch } from "./RecordSearch";
 import {
   ago,
   atShort,
@@ -25,9 +26,10 @@ import {
   names,
   recordNames,
   validId,
+  type Company,
   type Environment,
   type Family,
-  type Selection,
+  type PickedRecord,
   type Snapshot,
 } from "./dzdistroBackupsClient";
 
@@ -206,16 +208,29 @@ export function ModeChoice({
 }
 
 export function RecordList({
+  environment,
+  company,
+  snapshot,
+  canSearch,
+  onSearching,
   available,
   recreatable,
   records,
   onChange,
 }: {
+  environment: Environment;
+  company?: Company;
+  snapshot?: Snapshot;
+  canSearch: boolean;
+  onSearching: (searching: boolean) => void;
   available: Family[];
   recreatable?: Family[];
-  records: Selection[];
-  onChange: (records: Selection[]) => void;
+  records: PickedRecord[];
+  onChange: (records: PickedRecord[]) => void;
 }) {
+  // Capabilities cannot announce record search, so the first search finds out.
+  const [unavailable, setUnavailable] = useState(false);
+  const searchable = canSearch && !unavailable;
   const [family, setFamily] = useState<Family>(available[0] ?? "orders");
   const [recordId, setRecordId] = useState("");
   const typed = recordId.trim();
@@ -240,26 +255,29 @@ export function RecordList({
     setRecordId("");
   }
 
-  return (
-    <Stack gap={3}>
+  const typeField = (
+    <Field.Root flex="1 1 11rem" w="auto">
+      <Field.Label>Type of record</Field.Label>
+      <NativeSelect.Root>
+        <NativeSelect.Field
+          value={family}
+          onChange={(event) => setFamily(event.target.value as Family)}
+        >
+          {available.map((item) => (
+            <option key={item} value={item}>
+              {families[item]}
+            </option>
+          ))}
+        </NativeSelect.Field>
+        <NativeSelect.Indicator />
+      </NativeSelect.Root>
+    </Field.Root>
+  );
+  const byId = (
+    <>
       <Box as="form" onSubmit={add}>
         <Flex gap={2} align="end" flexWrap="wrap">
-          <Field.Root flex="1 1 11rem" w="auto">
-            <Field.Label>Type of record</Field.Label>
-            <NativeSelect.Root>
-              <NativeSelect.Field
-                value={family}
-                onChange={(event) => setFamily(event.target.value as Family)}
-              >
-                {available.map((item) => (
-                  <option key={item} value={item}>
-                    {families[item]}
-                  </option>
-                ))}
-              </NativeSelect.Field>
-              <NativeSelect.Indicator />
-            </NativeSelect.Root>
-          </Field.Root>
+          {!searchable && typeField}
           <Field.Root flex="1 1 8rem" w="auto" invalid={problem !== ""}>
             <Field.Label>Record ID in DZDistro</Field.Label>
             <Input
@@ -279,6 +297,44 @@ export function RecordList({
         </Flex>
       </Box>
       <Missing>{problem}</Missing>
+    </>
+  );
+
+  return (
+    <Stack gap={3}>
+      {searchable ? (
+        <>
+          <RecordSearch
+            environment={environment}
+            company={company}
+            snapshot={snapshot}
+            family={family}
+            typeField={typeField}
+            records={records}
+            onChange={onChange}
+            onSearching={onSearching}
+            onUnavailable={() => setUnavailable(true)}
+          />
+          <Details label="Know the record ID?">
+            <Stack gap={2} pt={2}>
+              <Text color="fg.muted" fontSize="sm">
+                This uses the type of record chosen above.
+              </Text>
+              {byId}
+            </Stack>
+          </Details>
+        </>
+      ) : (
+        <>
+          {unavailable && (
+            <Text role="status" color="fg.muted" fontSize="sm">
+              DZDistro {names[environment].toLowerCase()} does not offer record
+              search yet, so enter the record’s ID.
+            </Text>
+          )}
+          {byId}
+        </>
+      )}
       {records.length > 0 && (
         <Flex
           as="ul"
@@ -292,10 +348,11 @@ export function RecordList({
               <Button
                 size="sm"
                 variant="subtle"
-                aria-label={`Remove ${recordNames[record.family]} ${record.id}`}
+                aria-label={`Remove ${record.label ?? `${recordNames[record.family]} ${record.id}`}`}
                 onClick={() => onChange(records.filter((_, i) => i !== index))}
               >
-                {recordNames[record.family]} #{record.id} <FiX />
+                {record.label ?? `${recordNames[record.family]} #${record.id}`}{" "}
+                <FiX />
               </Button>
             </li>
           ))}
