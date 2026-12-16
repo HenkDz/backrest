@@ -65,6 +65,7 @@ type dzdistroBackupsHandler struct {
 	configPath string
 	run        func(context.Context, string, string, string, any, int) ([]byte, error)
 	searches   dzdistroSearchLimiter
+	records    dzdistroRecordGate
 }
 
 func NewDZDistroBackupsHandler() http.Handler {
@@ -130,18 +131,19 @@ type dzdistroSelection struct {
 }
 
 type dzdistroAction struct {
-	Action       string              `json:"action"`
-	Environment  string              `json:"environment"`
-	Mode         string              `json:"mode,omitempty"`
-	TenantID     string              `json:"tenantId,omitempty"`
-	SnapshotID   string              `json:"snapshotId,omitempty"`
-	Selection    []dzdistroSelection `json:"selection,omitempty"`
-	PreviewID    string              `json:"previewId,omitempty"`
-	OperationID  string              `json:"operationId,omitempty"`
-	Confirmation string              `json:"confirmation,omitempty"`
-	Record       *dzdistroSelection  `json:"record,omitempty"`
-	Cursor       *string             `json:"cursor,omitempty"`
-	Query        string              `json:"query,omitempty"`
+	Action       string                `json:"action"`
+	Environment  string                `json:"environment"`
+	Mode         string                `json:"mode,omitempty"`
+	TenantID     string                `json:"tenantId,omitempty"`
+	SnapshotID   string                `json:"snapshotId,omitempty"`
+	Selection    []dzdistroSelection   `json:"selection,omitempty"`
+	PreviewID    string                `json:"previewId,omitempty"`
+	OperationID  string                `json:"operationId,omitempty"`
+	Confirmation string                `json:"confirmation,omitempty"`
+	Record       *dzdistroSelection    `json:"record,omitempty"`
+	Cursor       *string               `json:"cursor,omitempty"`
+	Query        string                `json:"query,omitempty"`
+	Search       *dzdistroRecordSearch `json:"search,omitempty"`
 }
 
 type dzdistroWorkerAction struct {
@@ -161,6 +163,9 @@ func (action dzdistroAction) valid(version int) bool {
 	if !slices.Contains(dzdistroEnvironments, action.Environment) {
 		return false
 	}
+	if action.Action != "find-records" && action.Search != nil {
+		return false
+	}
 	if action.Action == "read-original" || action.Action == "read-plan" {
 		return version == 2 && action.Query == "" && action.validPageRequest()
 	}
@@ -169,6 +174,9 @@ func (action dzdistroAction) valid(version int) bool {
 	}
 	if action.Action == "find-tenants" {
 		return action.validSearch(version)
+	}
+	if action.Action == "find-records" {
+		return action.validRecordSearch(version)
 	}
 	if action.Query != "" {
 		return false
@@ -362,6 +370,7 @@ type dzdistroWorkerReply struct {
 	Operation        *dzdistroOperation     `json:"operation,omitempty"`
 	SearchEnabled    *bool                  `json:"tenantSearchEnabled,omitempty"`
 	Tenants          *[]dzdistroTenantMatch `json:"tenants,omitempty"`
+	Records          *[]dzdistroRecordMatch `json:"records,omitempty"`
 	Truncated        *bool                  `json:"truncated,omitempty"`
 }
 
@@ -381,7 +390,10 @@ func (reply dzdistroWorkerReply) valid(action dzdistroAction, version int) bool 
 	if action.Action == "find-tenants" {
 		return version == 2 && reply.validSearch()
 	}
-	if reply.Tenants != nil || reply.Truncated != nil || reply.SearchEnabled != nil && (action.Action != "capabilities" || version != 2) {
+	if action.Action == "find-records" {
+		return version == 2 && reply.validRecords(action.Search.Family)
+	}
+	if reply.Tenants != nil || reply.Records != nil || reply.Truncated != nil || reply.SearchEnabled != nil && (action.Action != "capabilities" || version != 2) {
 		return false
 	}
 	switch action.Action {
@@ -544,17 +556,23 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		reject(http.StatusServiceUnavailable, "This recovery worker is not configured.")
 		return
 	}
-	if (action.Action == "preview" || action.Action == "apply") && cfg.TenantSince[action.Environment] == "" {
+	if action.Action == "apply" && cfg.TenantSince[action.Environment] == "" {
 		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_boundary_unset"})
 		return
 	}
-	if action.Action == "preview" && !cfg.admitted(action.Environment, action.SnapshotID) {
-		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_not_admitted"})
-		return
+	if action.Action == "find-records" {
+		release, code := h.records.enter(action.Environment, user.GetName())
+		if code != "" {
+			recoveryJSON(w, http.StatusTooManyRequests, map[string]string{"code": code})
+			return
+		}
+		defer release()
 	}
-	if action.Action == "preview" && !h.tenantSnapshotEligible(r.Context(), cfg, action, user.GetName()) {
-		recoveryJSON(w, http.StatusConflict, map[string]string{"code": "tenant_snapshot_unverified"})
-		return
+	if action.Action == "preview" || action.Action == "find-records" {
+		if code := h.snapshotRefusal(r.Context(), cfg, action, user.GetName()); code != "" {
+			recoveryJSON(w, http.StatusConflict, map[string]string{"code": code})
+			return
+		}
 	}
 	if action.Action == "find-tenants" && !h.searches.allow(user.GetName(), time.Now()) {
 		recoveryJSON(w, http.StatusTooManyRequests, map[string]string{"code": "search_rate_limited"})
@@ -564,6 +582,8 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	if slices.Contains([]string{"rehearse", "preview", "preview-reverse", "apply", "reverse"}, action.Action) ||
 		action.Action == "read-original" && action.Cursor == nil {
 		timeout = 20 * time.Minute
+	} else if action.Action == "find-records" {
+		timeout = dzdistroRecordTimeout
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -596,6 +616,13 @@ func (h *dzdistroBackupsHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		recoveryJSON(w, http.StatusOK, dzdistroSearchReply{
 			Version: reply.Version, Environment: reply.Environment, OK: true,
 			Tenants: *reply.Tenants, Truncated: *reply.Truncated,
+		})
+		return
+	}
+	if action.Action == "find-records" {
+		recoveryJSON(w, http.StatusOK, dzdistroRecordReply{
+			Version: reply.Version, Environment: reply.Environment, OK: true,
+			Records: *reply.Records, Truncated: *reply.Truncated,
 		})
 		return
 	}

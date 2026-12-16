@@ -21,6 +21,18 @@ export const recordNames: Record<Family, string> = {
 };
 type Mode = "selective" | "rollback" | "reverse";
 export type Selection = { family: Family; id: string };
+// A record found by search keeps its number to show. Only the ID is sent.
+export type PickedRecord = Selection & { label?: string };
+export type RecordMatch = Selection & {
+  type: string;
+  number: string | null;
+  date: string | null;
+  party: string | null;
+  detail: string | null;
+  amount: string | null;
+  currency: string | null;
+  existsToday: boolean;
+};
 type Point = { time: string; snapshot: string };
 export type BackupStatus = {
   latest: Point | null;
@@ -181,6 +193,10 @@ const reasons: Record<string, string> = {
     "This record has to be previewed on its own to check whether it can be recreated.",
   search_rate_limited:
     "Too many searches in a short time. Wait a minute, then search again.",
+  search_busy:
+    "Another search of this backup is still running. Wait a moment, then search again.",
+  search_timeout:
+    "The search took too long and was stopped. Add a date or more of the number, then search again.",
   bridge_unavailable:
     "The DZDistro recovery bridge did not answer. Try again in a moment.",
 };
@@ -241,7 +257,16 @@ export async function request<T>(
         result.code,
       );
     }
-    if (data?.action === "preview" && result.code === "snapshot_unavailable") {
+    if (data?.action === "find-records" && result.code === "rehearsal_busy") {
+      throw new RecoveryError(
+        "The test database is busy with a preview, another search or other work. Wait a moment, then search again.",
+        result.code,
+      );
+    }
+    if (
+      (data?.action === "preview" || data?.action === "find-records") &&
+      result.code === "snapshot_unavailable"
+    ) {
       throw new RecoveryError(
         "DZDistro has not admitted this backup for previews. Choose another one, or ask for this one to be admitted.",
         result.code,

@@ -63,13 +63,15 @@ type dzdistroSearchReply struct {
 	Truncated   bool                  `json:"truncated"`
 }
 
-func (reply dzdistroWorkerReply) validSearch() bool {
-	if reply.Code != "" || reply.PreviewEnabled != nil || reply.ApplyEnabled != nil || reply.ReverseEnabled != nil ||
+// carriesOnlyMatches refuses a search reply that also answers another action.
+func (reply dzdistroWorkerReply) carriesOnlyMatches() bool {
+	return !(reply.Code != "" || reply.PreviewEnabled != nil || reply.ApplyEnabled != nil || reply.ReverseEnabled != nil ||
 		reply.Families != nil || reply.OriginalEnabled != nil || reply.RecreateFamilies != nil || reply.Snapshots != nil ||
-		reply.Rehearsal != nil || reply.Preview != nil || reply.Operation != nil || reply.SearchEnabled != nil {
-		return false
-	}
-	if reply.Tenants == nil || reply.Truncated == nil || len(*reply.Tenants) > dzdistroSearchLimit {
+		reply.Rehearsal != nil || reply.Preview != nil || reply.Operation != nil || reply.SearchEnabled != nil)
+}
+
+func (reply dzdistroWorkerReply) validSearch() bool {
+	if !reply.carriesOnlyMatches() || reply.Records != nil || reply.Tenants == nil || reply.Truncated == nil || len(*reply.Tenants) > dzdistroSearchLimit {
 		return false
 	}
 	seen := make(map[string]bool, len(*reply.Tenants))
