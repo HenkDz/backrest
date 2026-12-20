@@ -123,6 +123,7 @@ describe("DZDistro tenant search and disabled-button reasons", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this ID" }));
     expect(previewButton()).toBeDisabled();
     expect(screen.getByText(/Add at least one record/)).toBeVisible();
+    fireEvent.click(screen.getByText("Know the record ID?"));
     const record = screen.getByLabelText("Record ID in DZDistro");
     fireEvent.change(record, { target: { value: "FAC-9" } });
     expect(screen.getByRole("button", { name: "Add record" })).toBeDisabled();

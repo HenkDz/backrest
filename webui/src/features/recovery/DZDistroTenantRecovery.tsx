@@ -51,7 +51,7 @@ import {
   type Company,
   type Environment,
   type Preview,
-  type Selection,
+  type PickedRecord,
   type Snapshot,
 } from "./dzdistroBackupsClient";
 import { sha256Hex } from "./dzdistroPayloadClient";
@@ -131,12 +131,13 @@ export function DZDistroTenantRecovery({
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>("selective");
   const [company, setCompany] = useState<Company>();
-  const [records, setRecords] = useState<Selection[]>([]);
+  const [records, setRecords] = useState<PickedRecord[]>([]);
   const [loadedPreview, setPreview] = useState<LoadedPreview | null>(null);
   const [verifiedPlanDigest, setVerifiedPlanDigest] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState<"" | "preview" | "apply">("");
   const [checking, setChecking] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [problem, setProblem] = useState<{
     title?: string;
     error: unknown;
@@ -217,7 +218,10 @@ export function DZDistroTenantRecovery({
               mode,
               tenantId: company?.tenantId,
               snapshotId: snapshot?.id,
-              selection: mode === "selective" ? records : [],
+              selection:
+                mode === "selective"
+                  ? records.map(({ family, id }) => ({ family, id }))
+                  : [],
             },
       );
       if (result.version !== capability?.version) {
@@ -333,7 +337,9 @@ export function DZDistroTenantRecovery({
         ? "This needs a backup that is ready for previews."
         : mode === "selective" && records.length === 0
           ? "Add at least one record, or choose everything for this company."
-          : "";
+          : searching
+            ? "Wait for the search to finish."
+            : "";
 
   const form = capability && (
     <chakra.fieldset disabled={busy !== ""} display="grid" gap={7} minW={0}>
@@ -387,6 +393,15 @@ export function DZDistroTenantRecovery({
         />
         {mode === "selective" && (
           <RecordList
+            environment={environment}
+            company={company}
+            snapshot={snapshot}
+            canSearch={
+              capability.version === 2 &&
+              capability.previewEnabled &&
+              capability.tenantSearchEnabled === true
+            }
+            onSearching={setSearching}
             available={capability.families}
             recreatable={
               capability.version === 2 ? capability.recreateFamilies : undefined
